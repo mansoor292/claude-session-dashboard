@@ -1,0 +1,19 @@
+#!/usr/bin/env python3
+"""decision-log "<what>" --why "<ruling or approval>" — record a decision taken on Mansoor's
+behalf: one row in ~/.claude/decisions.jsonl, one line typed into _dashboard (2026-12-01)."""
+import argparse, json, os, subprocess, time
+ap = argparse.ArgumentParser(); ap.add_argument("what"); ap.add_argument("--why", required=True)
+ap.add_argument("--by"); a = ap.parse_args()
+TMUX = "/usr/bin/tmux"
+by = a.by
+if not by:
+    try: by = subprocess.run([TMUX, "-L", "default", "display-message", "-p", "#S"], capture_output=True, text=True, timeout=5).stdout.strip()
+    except Exception: by = ""
+by = by or os.environ.get("USER", "?")
+row = {"at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "by": by, "what": " ".join(a.what.split()), "why": " ".join(a.why.split())}
+with open(os.path.expanduser("~/.claude/decisions.jsonl"), "a") as f: f.write(json.dumps(row) + "\n")
+if by != "_dashboard":
+    line = "Decision logged, no action: %s decided: %s (basis: %s)" % (by, row["what"], row["why"])
+    subprocess.run([TMUX, "-L", "default", "send-keys", "-t", "_dashboard", "-l", line[:600]]); time.sleep(1)
+    subprocess.run([TMUX, "-L", "default", "send-keys", "-t", "_dashboard", "Enter"])
+print("logged")
