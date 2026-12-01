@@ -1,0 +1,16 @@
+#!/bin/bash
+# Types one line into christy-mail-watch so it runs a mail check. The session does the
+# reading and judging; this only wakes and points. Mansoor's go-ahead, 2026-11-21.
+S=christy-mail-watch
+T="/usr/bin/tmux -L default"
+if ! $T has-session -t "$S" 2>/dev/null; then
+  /usr/local/bin/session-sleep wake "$S" >/dev/null 2>&1
+  for i in $(seq 1 30); do $T has-session -t "$S" 2>/dev/null && break; python3 -c 'import time; time.sleep(2)'; done
+  python3 -c 'import time; time.sleep(20)'
+fi
+$T has-session -t "$S" 2>/dev/null || { echo "mail-watch-tick: no session $S"; exit 1; }
+# A parked dialog would swallow the keystrokes as an answer: skip this tick instead.
+if $T capture-pane -p -t "$S" | grep -q 'Enter to select'; then echo "mail-watch-tick: $S is on a dialog, skipped"; exit 0; fi
+$T send-keys -t "$S" -l "mail-watch check (timer, $(date -u +%H:%MZ))"
+python3 -c 'import time; time.sleep(1)'
+$T send-keys -t "$S" Enter
