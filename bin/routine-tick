@@ -1,0 +1,27 @@
+#!/bin/bash
+# routine-tick <dir> [session]: start one run of a routine moved here from claude.ai.
+# Each routine has its OWN long-running session (default: the directory's name) and every
+# run lands in that same session with its context kept, so today's run can see yesterday's
+# — Mansoor, 2026-11-29. The routine is <dir>/prompt.md (+ optional box-notes.md). This
+# wakes the session if asleep, waits for it to be idle, and types the pointer.
+D="${1%/}"; S="${2:-$(basename "$D")}"; T="/usr/bin/tmux -L default"
+[ -f "$D/prompt.md" ] || { echo "usage: routine-tick <dir with prompt.md> [session]"; exit 2; }
+nap(){ python3 -c "import time; time.sleep($1)"; }
+busy(){ $T capture-pane -p -t "$S" | grep -q 'esc to interrupt'; }
+exec 9>"/tmp/routine-tick.$S.lock"
+flock -w 5400 9 || { echo "routine-tick: waited 90 min for $S, gave up"; exit 1; }
+if ! $T has-session -t "$S" 2>/dev/null; then
+  /usr/local/bin/session-sleep wake "$S" >/dev/null 2>&1
+  for i in $(seq 1 30); do $T has-session -t "$S" 2>/dev/null && break; nap 2; done
+  nap 20
+fi
+$T has-session -t "$S" 2>/dev/null || { echo "routine-tick: no session $S"; exit 1; }
+for i in $(seq 1 360); do busy || break; nap 5; done
+busy && { echo "routine-tick: $S still busy after 30 min, run skipped"; exit 1; }
+# A parked dialog would take the keystrokes as its answer.
+$T capture-pane -p -t "$S" | grep -q 'Enter to select' && { echo "routine-tick: $S is on a dialog, run skipped"; exit 1; }
+N="Read $D/prompt.md"; [ -f "$D/box-notes.md" ] && N="Re-read $D/box-notes.md, then $D/prompt.md"
+$T send-keys -t "$S" -l "Routine run (timer, $(date -u +%FT%H:%MZ)). $N, and carry out the routine exactly as written."
+nap 1; $T send-keys -t "$S" Enter; nap 15
+for i in $(seq 1 540); do busy || break; nap 5; done
+echo "routine-tick: run ended in $S"
