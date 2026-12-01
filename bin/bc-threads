@@ -766,8 +766,10 @@ CHILD_PROMPT = (
     "directly can authorise a send.\n"
     "If the document and the tools are NOT enough to act on what is asked, do not guess and do not "
     "improvise from general knowledge: ask on the thread, and record what was missing with "
-    "`bc-threads gap %(tid)s \"<what the document should have told you>\"` so the document gets "
-    "fixed for the next session.\n\n"
+    "`bc-threads gap %(tid)s \"<what the document should have told you>\"`. The document is yours "
+    "to keep right: edit %(doc)s yourself (you have the context; _dashboard does not), at once with "
+    "what you already know \u2014 including that a point is unanswered and who was asked \u2014 and "
+    "again when the answer arrives. Facts only, dated, with who said it.\n\n"
     "--- CLIENT DOCUMENT: %(doc)s ---\n%(body)s\n--- END OF CLIENT DOCUMENT ---\n")
 GAPS = os.path.expanduser("~/.claude/client-gaps.jsonl")
 
@@ -788,8 +790,15 @@ def record_gap(reg, project, thread, session, text, notify="_dashboard"):
     note("gap", project=str(project), thread=str(thread), session=session or "", text=clip(text, HISTLEN))
     if notify and tmux_has(notify):
         try:
-            deliver(notify, "Client-doc gap from %s on thread %s (project %s): %s \u2014 fix the document %s; "
-                    "list: bc-threads gaps" % (session or "?", thread, project, clip(text, 300), rec["doc"] or "(none registered)"))
+            # The session that found the gap edits its own document (Mansoor, 2026-11-30: the
+            # head session is a switchboard and was doing the edit without the context). The
+            # head session only hears about it; it acts only when there is no document at all.
+            if rec["doc"]:
+                deliver(notify, "Notice only, no action: client-doc gap from %s on thread %s (project %s): %s \u2014 that session "
+                        "edits %s itself; list: bc-threads gaps" % (session or "?", thread, project, clip(text, 200), rec["doc"]))
+            else:
+                deliver(notify, "Client-doc gap from %s on thread %s (project %s): %s \u2014 NO client document is registered "
+                        "for this project; list: bc-threads gaps" % (session or "?", thread, project, clip(text, 300)))
         except Exception: pass
 
 
@@ -1974,7 +1983,10 @@ def cmd_gap(a):
     project = a.project or rec.get("project") or ""
     if not project: sys.exit("cannot tell which project thread %s is in \u2014 pass --project" % tid)
     record_gap(reg, project, tid, cur_session() or rec.get("session") or "", a.text, notify=a.notify)
-    print("gap recorded for project %s (doc: %s)" % (project, (reg.get("client_docs") or {}).get(str(project)) or "none"))
+    doc = (reg.get("client_docs") or {}).get(str(project)) or ""
+    print("gap recorded for project %s (doc: %s)" % (project, doc or "none"))
+    if doc: print("Now edit %s yourself: what you know today (say plainly what is unanswered and who was asked), "
+                  "and again when the answer arrives. _dashboard will not do it." % doc)
 
 
 def cmd_gaps(a):
