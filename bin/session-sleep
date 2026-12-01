@@ -4,6 +4,8 @@
     session-sleep <name> [--why TEXT] [--force]   stop the process, keep the conversation
     session-wake  <name>                          resume it under the same name
     session-sleep list                            who is asleep, and since when
+    session-sleep keep <name> [--off]             never put it to sleep (a person's mark; also a dashboard button)
+    session-sleep reap [--dry-run]                stop dev servers (vite, next dev, ...) whose session is gone
     session-sleep auto [--idle-days 3] [--floor-gb 3] [--min-days 1] [--dry-run]
 
 A sleeping session is a resume record without a process (~/.claude/sleeping.json, kept
@@ -166,6 +168,65 @@ def do_list():
                  "QUARANTINED  " if r.get("quarantine") else "", r.get("why") or ""))
 
 
+DEV_RE = None
+def do_reap(dry=False):
+    """Stop dev servers whose session is gone.
+
+    Sleeping or killing a session closes its tmux pane, but a dev server it started in the
+    background (vite, next dev, tsx watch, npm run dev) keeps running under init. By
+    2026-11-30 some thirty had piled up: three vite servers 18-53 days old each held 12% of
+    a core, a next-server held 2.4 GB. A process is a leftover when the tmux pane it was
+    started in (TMUX / TMUX_PANE in its environment) no longer exists. Only dev-server
+    commands are touched — anything else a session left running is not ours to judge.
+    Mansoor, 2026-11-30."""
+    import re, signal, subprocess
+    global DEV_RE
+    DEV_RE = DEV_RE or re.compile(r"(^|[\s/])(vite|nodemon|webpack(-dev-server)?)(\s|$)|/vite/bin/vite\.js\b|/next/dist/bin/next\b|\bnext(\s+dev\b|-server\b)|\btsx\s+watch\b|\bnpm\s+(run|exec)\s+(dev|vite|next)\b|\bnpm\s+run\s+dev\b")
+    live = {}                                   # socket path -> (server pid, set of pane ids)
+    def panes(sock):
+        if sock not in live:
+            try:
+                r = subprocess.run(["tmux", "-S", sock, "list-panes", "-a", "-F", "#{pid} #{pane_id}"],
+                                   capture_output=True, text=True, timeout=10)
+                rows = [l.split() for l in r.stdout.splitlines() if l.strip()]
+                live[sock] = (rows[0][0] if rows else "", {x[1] for x in rows}) if r.returncode == 0 else ("", set())
+            except Exception:
+                live[sock] = None               # could not ask: touch nothing from this socket
+        return live[sock]
+    me, victims = os.getuid(), []
+    for d in glob.glob("/proc/[0-9]*"):
+        try:
+            if os.stat(d).st_uid != me: continue
+            cmd = open(d + "/cmdline", "rb").read().replace(b"\0", b" ").decode("utf8", "replace").strip()
+            if not cmd or not DEV_RE.search(cmd): continue
+            env = dict(x.split("=", 1) for x in open(d + "/environ", "rb").read().decode("utf8", "replace").split("\0") if "=" in x)
+        except Exception:
+            continue
+        tm, pane = env.get("TMUX"), env.get("TMUX_PANE")
+        if not tm or not pane: continue          # not started from a session: leave it
+        parts = tm.split(",")
+        st = panes(parts[0])
+        if st is None: continue
+        spid, ids = st
+        if pane in ids and (len(parts) < 2 or not spid or parts[1] == spid): continue   # its session is alive
+        try: cwd = os.readlink(d + "/cwd")
+        except Exception: cwd = "?"
+        victims.append((int(d.split("/")[-1]), pane, cwd, cmd[:90]))
+    for pid, pane, cwd, cmd in victims:
+        line = "reap%s pid=%d pane=%s cwd=%s cmd=%s" % (" (dry)" if dry else "", pid, pane, cwd, cmd)
+        print(line)
+        if not dry:
+            log(line)
+            try: os.kill(pid, signal.SIGTERM)
+            except ProcessLookupError: pass
+    if victims and not dry:
+        time.sleep(5)
+        for pid, *_ in victims:
+            try: os.kill(pid, signal.SIGKILL)
+            except ProcessLookupError: pass
+    print("%d leftover dev process%s %s" % (len(victims), "" if len(victims) == 1 else "es", "found" if dry else "stopped"))
+
+
 def do_auto(a):
     now = time.time()
     sessions = api("/api/sessions")
@@ -175,6 +236,7 @@ def do_auto(a):
     for s in sessions:
         n = s.get("name") or ""
         if s.get("sleeping") or s.get("rc") or n.startswith("_") or not s.get("canSplit"): continue
+        if s.get("noSleep"): continue          # marked keep-awake by a person (dashboard / `keep`)
         if (s.get("status") or "") in ("busy", "waiting"): continue
         # Woken for work less than 6 h ago: leave it, even if its last message is old. The
         # bridge woke a session at 18:38 for a mention, this policy slept it at 19:03 on
@@ -201,6 +263,8 @@ def do_auto(a):
             if n in slept or idle < a.min_days: continue
             if do_sleep(n, "memory floor (%.1f GB free), idle %.1fd" % (avail, idle), False, a.dry_run):
                 slept.add(n); avail += mem / 1024.0
+    try: do_reap(a.dry_run)
+    except Exception as e: print("reap failed: %s" % e)
     print("%d slept; %.1f GB available; %d live sessions considered"
           % (len(slept), mem_available_gb() if not a.dry_run else avail, len(cands)))
 
@@ -214,14 +278,21 @@ def main():
     s.add_argument("--quarantine", action="store_true", help="never to be woken by the bridge; its threads queue for a human")
     w = sub.add_parser("wake"); w.add_argument("name")
     sub.add_parser("list")
+    k = sub.add_parser("keep", help="mark a session as never to be put to sleep"); k.add_argument("name"); k.add_argument("--off", action="store_true", help="allow it to sleep again")
+    rp = sub.add_parser("reap", help="stop dev servers whose session is gone"); rp.add_argument("--dry-run", action="store_true")
     au = sub.add_parser("auto")
     au.add_argument("--idle-days", type=float, default=3.0)
     au.add_argument("--floor-gb", type=float, default=3.0)
     au.add_argument("--min-days", type=float, default=1.0)
     au.add_argument("--dry-run", action="store_true")
     if as_wake: argv = ["wake"] + argv
-    elif argv and argv[0] not in ("sleep", "wake", "list", "auto", "-h", "--help"): argv = ["sleep"] + argv
+    elif argv and argv[0] not in ("sleep", "wake", "list", "keep", "reap", "auto", "-h", "--help"): argv = ["sleep"] + argv
     a = p.parse_args(argv)
+    if a.cmd == "reap": do_reap(a.dry_run); return
+    if a.cmd == "keep":
+        r = api("/api/nosleep?name=%s&on=%d" % (urllib.parse.quote(a.name), 0 if a.off else 1), post=True)
+        print(("%s: %s" % (a.name, "kept awake, never slept" if r.get("noSleep") else "may sleep again")) if r.get("ok") else "refused: %s" % r.get("err"))
+        sys.exit(0 if r.get("ok") else 1)
     if a.cmd == "sleep": sys.exit(0 if do_sleep(a.name, a.why, a.force, quarantine=a.quarantine) else 1)
     if a.cmd == "wake": sys.exit(0 if do_wake(a.name) else 1)
     if a.cmd == "list": do_list()
