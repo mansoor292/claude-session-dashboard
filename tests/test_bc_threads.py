@@ -540,6 +540,49 @@ class DialogTests(unittest.TestCase):
 
 
 
+class TellTests(unittest.TestCase):
+    """`bc-threads tell`: a timer's or watch's line reaches a session the way a mention does —
+    a sleeping session is woken first, a quarantined one never is (2026-12-03)."""
+
+    def setUp(self):
+        self.m = load_module(tempfile.mkdtemp()); self.live, self.sleeping, self.quar = set(), set(), set()
+        self.woken, self.told = [], []
+        m = self.m
+        m.resolve_session = lambda r: r
+        m.tmux_has = lambda n: n in self.live
+        m.asleep = lambda n: n in self.sleeping
+        m.quarantined = lambda n: n in self.quar
+        m.wake = lambda n, wait=120: (self.woken.append(n), self.live.add(n)) and True
+        m.deliver = lambda n, t: self.told.append((n, t))
+
+    def tell(self, sess, text="Reminder: re-run the gate"):
+        self.m.cmd_tell(argparse.Namespace(session=sess, text=text))
+
+    def test_a_live_session_is_told(self):
+        self.live.add("s1"); self.tell("s1")
+        self.assertEqual(self.told, [("s1", "Reminder: re-run the gate")]); self.assertEqual(self.woken, [])
+
+    def test_a_sleeping_session_is_woken_then_told(self):
+        self.sleeping.add("s1"); self.tell("s1")
+        self.assertEqual(self.woken, ["s1"]); self.assertEqual(self.told[0][0], "s1")
+
+    def test_a_quarantined_session_is_never_woken(self):
+        self.sleeping.add("s1"); self.quar.add("s1")
+        with self.assertRaises(SystemExit): self.tell("s1")
+        self.assertEqual((self.woken, self.told), ([], []))
+
+    def test_an_unknown_session_is_an_error(self):
+        with self.assertRaises(SystemExit): self.tell("nobody")
+        self.assertEqual(self.told, [])
+
+    def test_a_delivery_never_taken_fails_loudly(self):
+        self.live.add("s1")
+        def lost(n, t): raise RuntimeError("delivery to s1 was typed twice and never taken")
+        self.m.deliver = lost
+        with self.assertRaises(SystemExit) as e: self.tell("s1")
+        self.assertIn("never taken", str(e.exception.code))
+
+
 class TranscriptOpeningTests(unittest.TestCase):
     """The first entry of a transcript is the record the thread hangs off, whatever its kind."""
 

@@ -2105,6 +2105,28 @@ def cmd_orphans(a):
         print("              %s" % clip(o.get("text"), 160))
 
 
+def cmd_tell(a):
+    """Type one line into a session and prove it was taken, waking it first if it is asleep.
+
+    For timers and watches. A session's own reminder (CronCreate) dies when the session is
+    put to sleep, and a cron script's bare `tmux send-keys` into a sleeping or still-loading
+    session is lost without a trace (2026-12-03: the Herrschners Wave 1A session asked to be
+    woken on Dec 16 for that reason; the Veseys 81710 watch woke its session, slept 20s and
+    typed blind). This goes through the same wake and transcript-checked delivery as a
+    Basecamp mention. A quarantined session is never woken: that is a person's act."""
+    sess = resolve_session(a.session)
+    if quarantined(sess): sys.exit("%s is quarantined — not waking it; a person decides" % sess)
+    if not tmux_has(sess):
+        if not asleep(sess): sys.exit("no such session: %s" % sess)
+        print("-- %s is asleep — waking it" % sess)
+        if not wake(sess): sys.exit("could not wake %s" % sess)
+    try:
+        deliver(sess, a.text)
+    except RuntimeError as e:
+        sys.exit("!! %s" % e)
+    print("-> told %s" % sess)
+
+
 def cmd_assign(a):
     """Give an unrouted mention an owner: track its thread, then deliver it there."""
     reg = load()
@@ -2396,6 +2418,8 @@ sp.add_argument("--dry-run", action="store_true"); sp.add_argument("-v", "--verb
 sp.set_defaults(fn=cmd_orphancheck)
 sp = sub.add_parser("assign"); sp.add_argument("cid"); sp.add_argument("session"); sp.add_argument("--fork", action="store_true", help="give the thread to a CHILD forked from this session, not the session itself")
 sp.set_defaults(fn=cmd_assign)
+sp = sub.add_parser("tell", help="type a line into a session (waking it if asleep) and check it was taken — for timers and watches")
+sp.add_argument("session"); sp.add_argument("text"); sp.set_defaults(fn=cmd_tell)
 sp = sub.add_parser("dismiss"); sp.add_argument("cid"); sp.set_defaults(fn=cmd_dismiss)
 sp = sub.add_parser("hooks"); sp.add_argument("--dry-run", action="store_true"); sp.set_defaults(fn=cmd_hooks)
 sp = sub.add_parser("authcheck"); sp.add_argument("--warn-hours", type=float, default=48.0)

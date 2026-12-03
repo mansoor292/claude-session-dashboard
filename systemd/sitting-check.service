@@ -1,9 +1,11 @@
 [Unit]
-Description=Tell _dashboard about @mentions that have sat over 30 minutes with no reply
+Description=Deliver due open-item reminders; tell _dashboard about @mentions that have sat over 30 minutes with no reply
 
 [Service]
 Type=oneshot
 User=ubuntu
 Environment=HOME=/home/ubuntu
 Environment=PATH=/home/ubuntu/.local/bin:/usr/local/bin:/usr/bin:/bin
+# A failed reminder run must not stop the sitting check, hence the leading '-'.
+ExecStart=-/home/ubuntu/session-dashboard/bin/open-item remind
 ExecStart=/home/ubuntu/session-dashboard/bin/daily-review --hourly

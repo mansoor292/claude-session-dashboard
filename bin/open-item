@@ -11,11 +11,22 @@ the daily review lists anything still open after 3 days.
   open-item done <id> ["<result>"]                           delivered
   open-item park <id> "<why>"                                stopped on purpose, with the reason
   open-item list [--all] [--session <name>] [--older <days>]
+  open-item due <id> "<YYYY-MM-DD HH:MM>"                    remind the owner then (UTC)
+  open-item remind [--dry-run]                               deliver reminders that are due (timer)
+
+A reminder has to survive sleep. A session's own reminder (CronCreate) dies when the session
+is put to sleep, so `--due` on add, or `due` later, stores the time here, and
+sitting-check.timer runs `open-item remind` every 15 minutes: each open item that is due is
+typed into its owner once, through `bc-threads tell`, which wakes a sleeping session and checks
+the message reached its transcript. Three failed tries and `_dashboard` is told instead. An item
+closed before its time is never reminded. (2026-12-03, the Herrschners Wave 1A Dec 16 re-run.)
 """
-import argparse, fcntl, json, os, subprocess, sys, time
+import argparse, calendar, fcntl, json, os, shlex, subprocess, sys, time
 
 FILE = os.path.expanduser(os.environ.get("OPEN_ITEMS_FILE", "~/.claude/open-items.json"))
 TMUX = "/usr/bin/tmux"
+TELL = shlex.split(os.environ.get("OPEN_ITEM_TELL", "bc-threads tell"))
+TRIES = 3
 
 
 def me():
@@ -40,6 +51,18 @@ def save(d):
 def now(): return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
 
 
+def parse_due(text):
+    """UTC 'YYYY-MM-DD HH:MM' (or with a T, or a bare date = 00:00) -> 'YYYY-MM-DDTHH:MM:00Z'."""
+    t = " ".join(text.replace("T", " ").replace("Z", "").split())
+    for fmt in ("%Y-%m-%d %H:%M", "%Y-%m-%d %H:%M:%S", "%Y-%m-%d"):
+        try: return time.strftime("%Y-%m-%dT%H:%M:00Z", time.strptime(t, fmt))
+        except ValueError: pass
+    sys.exit("open-item: cannot read the time %r — use \"YYYY-MM-DD HH:MM\" (UTC)" % text)
+
+
+def due_epoch(it): return calendar.timegm(time.strptime(it["due"], "%Y-%m-%dT%H:%M:%SZ"))
+
+
 def age_days(it): return (time.time() - time.mktime(time.strptime(it["at"], "%Y-%m-%dT%H:%M:%SZ")) + time.timezone) / 86400
 
 
@@ -47,7 +70,10 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
     a = sub.add_parser("add"); a.add_argument("what"); a.add_argument("--by", default="Mansoor"); a.add_argument("--session")
+    a.add_argument("--due", help="UTC time to remind the owner, \"YYYY-MM-DD HH:MM\"")
     a.add_argument("--at", help=argparse.SUPPRESS)
+    du = sub.add_parser("due"); du.add_argument("id"); du.add_argument("when")
+    r = sub.add_parser("remind"); r.add_argument("--dry-run", action="store_true")
     d_ = sub.add_parser("done"); d_.add_argument("id"); d_.add_argument("result", nargs="?", default="")
     p = sub.add_parser("park"); p.add_argument("id"); p.add_argument("why")
     l = sub.add_parser("list"); l.add_argument("--all", action="store_true"); l.add_argument("--session")
@@ -63,20 +89,31 @@ def main():
         rows.sort(key=lambda it: it["at"])
         if o.json: print(json.dumps(rows)); return
         for it in rows:
-            print("%-6s %-6s %3.0fd  %-38s %s%s" % (it["id"], it["status"], age_days(it), it["session"][:38], it["what"],
-                                                    (" — " + it["note"]) if it.get("note") else ""))
+            due = (" [due %s UTC%s]" % (it["due"][:16].replace("T", " "), ", reminded" if it.get("reminded_at") else "")
+                   if it.get("due") else "")
+            print("%-6s %-6s %3.0fd  %-38s %s%s%s" % (it["id"], it["status"], age_days(it), it["session"][:38], it["what"],
+                                                      due, (" — " + it["note"]) if it.get("note") else ""))
         if not rows: print("no open items")
         return
 
+    if o.cmd == "remind": return remind(o.dry_run)
+
     fh, d = load_locked()
     try:
-        if o.cmd == "add":
+        if o.cmd == "due":
+            it = d["items"].get(o.id)
+            if not it: sys.exit("open-item: no item %s" % o.id)
+            it["due"] = parse_due(o.when); it.pop("reminded_at", None); it.pop("remind_tries", None)
+            save(d); print("%s due %s UTC" % (o.id, it["due"][:16].replace("T", " ")))
+        elif o.cmd == "add":
             sess = o.session or me()
             if not sess: sys.exit("open-item: run it inside your session, or pass --session")
             iid = "oi-%d" % d["next"]; d["next"] += 1
             d["items"][iid] = {"id": iid, "session": sess, "by": o.by, "what": " ".join(o.what.split()),
                                "at": o.at or now(), "status": "open", "note": ""}
-            save(d); print("open %s: %s" % (iid, d["items"][iid]["what"]))
+            if o.due: d["items"][iid]["due"] = parse_due(o.due)
+            save(d); print("open %s: %s%s" % (iid, d["items"][iid]["what"],
+                                              (" (due %s UTC)" % d["items"][iid]["due"][:16].replace("T", " ")) if o.due else ""))
         else:
             it = d["items"].get(o.id)
             if not it: sys.exit("open-item: no item %s" % o.id)
@@ -86,6 +123,41 @@ def main():
             save(d); print("%s %s" % (it["status"], o.id))
     finally:
         fh.close()
+
+
+def remind(dry):
+    """Type each due, open, not-yet-reminded item into its owner. The lock is not held while
+    telling (a wake and a delivery can take minutes); the result is written back under it."""
+    try: d = json.load(open(FILE))
+    except Exception: return
+    t = time.time()
+    due = [it for it in d["items"].values() if it["status"] == "open" and it.get("due")
+           and not it.get("reminded_at") and due_epoch(it) <= t]
+    for it in sorted(due, key=due_epoch):
+        msg = ("Reminder (open-item %s, due %s UTC; you set it): %s. Do it now, then `open-item done %s \"<what was "
+               "delivered>\"` or `open-item park %s \"<why>\"`." % (it["id"], it["due"][:16].replace("T", " "),
+                                                                    it["what"], it["id"], it["id"]))
+        if dry: print("would tell %s: %s" % (it["session"], msg)); continue
+        ok = subprocess.run(TELL + [it["session"], msg], capture_output=True, text=True, timeout=900).returncode == 0
+        fh, d2 = load_locked()
+        try:
+            cur = d2["items"].get(it["id"])
+            if not cur: continue
+            if ok:
+                cur["reminded_at"] = now(); print("reminded %s: %s" % (cur["session"], it["id"]))
+            else:
+                cur["remind_tries"] = cur.get("remind_tries", 0) + 1
+                print("!! could not tell %s about %s (try %d)" % (cur["session"], it["id"], cur["remind_tries"]))
+                if cur["remind_tries"] >= TRIES:
+                    cur["reminded_at"] = now(); cur["remind_failed"] = True
+                    subprocess.run(TELL + ["_dashboard", "open-item %s for %s was due %s UTC and could not be delivered "
+                                           "after %d tries (asleep and would not wake, quarantined, or gone): %s. "
+                                           "Decide: wake it by hand, reassign, or park the item."
+                                           % (it["id"], cur["session"], it["due"][:16].replace("T", " "), TRIES,
+                                              it["what"])], capture_output=True, timeout=900)
+            save(d2)
+        finally:
+            fh.close()
 
 
 if __name__ == "__main__":
