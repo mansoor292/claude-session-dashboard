@@ -120,6 +120,27 @@ def fmt_unanswered(rows):
             for a, tid, cid, sess, st, title, who, text in rows]
 
 
+def client_docs():
+    """Registered client documents that are missing or not committed. Every new thread session
+    starts from one; on 2026-12-03 the Potpourri one was missing (its worktree's branch never had
+    it) and four lived only as untracked files that a worktree cleanup would have destroyed."""
+    try: reg = json.load(open(os.path.join(HOME, ".claude/bc-threads.json"))).get("client_docs") or {}
+    except Exception: return ["- could not read the registry"]
+    rows = []
+    for proj, path in sorted(reg.items()):
+        top = sh(["git", "-C", os.path.dirname(path), "rev-parse", "--show-toplevel"], 15).strip() \
+            if os.path.isdir(os.path.dirname(path)) else ""
+        if not os.path.exists(path): state = "MISSING"
+        elif not top: state = "not in a git repo"
+        else:
+            rel = os.path.relpath(path, top)
+            if not sh(["git", "-C", top, "ls-files", "--", rel], 15).strip(): state = "untracked"
+            elif sh(["git", "-C", top, "status", "--porcelain", "--", rel], 15).strip(): state = "modified, uncommitted"
+            else: continue
+        rows.append("- %s — project %s — `%s`" % (state, proj, path.replace(HOME, "~")))
+    return rows
+
+
 def epochs():
     behind, noinit, asks = [], [], []
     for l in sh(["bc-epoch", "status-all"], 180).splitlines():
@@ -183,7 +204,9 @@ def main():
     R += ["", "## Direct asks still open after 3 days (`open-item`; ask the owner: done, parked, or still going?)",
           "```", sh(["open-item", "list", "--older", "3"]).strip() or "none", "```"]
     R += ["", "## Audit", "```", sh(["bc-threads", "audit"]).strip(), "```",
-          "", "## Client-doc gaps (last 5)", "```", "\n".join(sh(["bc-threads", "gaps"]).splitlines()[-5:]), "```"]
+          "", "## Client documents missing or not committed (the owner commits it; MISSING = new sessions start blind)"]
+    R += client_docs() or ["- all committed"]
+    R += ["", "## Client-doc gaps (last 5)", "```", "\n".join(sh(["bc-threads", "gaps"]).splitlines()[-5:]), "```"]
     text = "\n".join(R) + "\n"
     if "--print" in sys.argv: print(text); return
     path = os.path.join(OUT, time.strftime("%Y-%m-%d") + ".md")
