@@ -1,0 +1,92 @@
+#!/usr/bin/env python3
+"""open-item — work a person gave a session directly, tracked until it is done (Mansoor, 2026-12-03).
+
+A Basecamp ask has a thread, and the daily review chases a thread that goes quiet. An ask
+typed straight into a session's pane had nothing: in November 13 of the 15 pieces of work
+left unfinished were direct asks (a DNS move, RDS snapshots, the gql endpoint, a billing
+rollout...), started, then dropped without anyone noticing. Now the session records it and
+the daily review lists anything still open after 3 days.
+
+  open-item add "<what>" [--by Mansoor] [--session <name>]   record work you were given
+  open-item done <id> ["<result>"]                           delivered
+  open-item park <id> "<why>"                                stopped on purpose, with the reason
+  open-item list [--all] [--session <name>] [--older <days>]
+"""
+import argparse, fcntl, json, os, subprocess, sys, time
+
+FILE = os.path.expanduser(os.environ.get("OPEN_ITEMS_FILE", "~/.claude/open-items.json"))
+TMUX = "/usr/bin/tmux"
+
+
+def me():
+    if not os.environ.get("TMUX"): return ""
+    try: return subprocess.run([TMUX, "display-message", "-p", "#S"], capture_output=True, text=True, timeout=5).stdout.strip()
+    except Exception: return ""
+
+
+def load_locked():
+    fh = open(FILE + ".lock", "w"); fcntl.flock(fh, fcntl.LOCK_EX)
+    try: d = json.load(open(FILE))
+    except Exception: d = {"next": 1, "items": {}}
+    return fh, d
+
+
+def save(d):
+    tmp = FILE + ".tmp"
+    with open(tmp, "w") as f: json.dump(d, f, indent=1)
+    os.replace(tmp, FILE)
+
+
+def now(): return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+
+
+def age_days(it): return (time.time() - time.mktime(time.strptime(it["at"], "%Y-%m-%dT%H:%M:%SZ")) + time.timezone) / 86400
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    a = sub.add_parser("add"); a.add_argument("what"); a.add_argument("--by", default="Mansoor"); a.add_argument("--session")
+    a.add_argument("--at", help=argparse.SUPPRESS)
+    d_ = sub.add_parser("done"); d_.add_argument("id"); d_.add_argument("result", nargs="?", default="")
+    p = sub.add_parser("park"); p.add_argument("id"); p.add_argument("why")
+    l = sub.add_parser("list"); l.add_argument("--all", action="store_true"); l.add_argument("--session")
+    l.add_argument("--older", type=float, default=0); l.add_argument("--json", action="store_true")
+    o = ap.parse_args()
+
+    if o.cmd == "list":
+        try: d = json.load(open(FILE))
+        except Exception: d = {"items": {}}
+        rows = [it for it in d["items"].values()
+                if (o.all or it["status"] == "open") and (not o.session or it["session"] == o.session)
+                and age_days(it) >= o.older]
+        rows.sort(key=lambda it: it["at"])
+        if o.json: print(json.dumps(rows)); return
+        for it in rows:
+            print("%-6s %-6s %3.0fd  %-38s %s%s" % (it["id"], it["status"], age_days(it), it["session"][:38], it["what"],
+                                                    (" — " + it["note"]) if it.get("note") else ""))
+        if not rows: print("no open items")
+        return
+
+    fh, d = load_locked()
+    try:
+        if o.cmd == "add":
+            sess = o.session or me()
+            if not sess: sys.exit("open-item: run it inside your session, or pass --session")
+            iid = "oi-%d" % d["next"]; d["next"] += 1
+            d["items"][iid] = {"id": iid, "session": sess, "by": o.by, "what": " ".join(o.what.split()),
+                               "at": o.at or now(), "status": "open", "note": ""}
+            save(d); print("open %s: %s" % (iid, d["items"][iid]["what"]))
+        else:
+            it = d["items"].get(o.id)
+            if not it: sys.exit("open-item: no item %s" % o.id)
+            it["status"] = "done" if o.cmd == "done" else "parked"
+            it["note"] = " ".join((o.result if o.cmd == "done" else o.why).split())
+            it["closed_at"] = now()
+            save(d); print("%s %s" % (it["status"], o.id))
+    finally:
+        fh.close()
+
+
+if __name__ == "__main__":
+    main()

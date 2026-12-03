@@ -150,6 +150,7 @@ def mark_no_reply(args):
 
 
 def main():
+    if "-h" in sys.argv or "--help" in sys.argv: print(__doc__); return   # 2026-12-03: --help ran a full review
     os.makedirs(OUT, exist_ok=True)
     if "--no-reply" in sys.argv: return mark_no_reply(sys.argv[sys.argv.index("--no-reply") + 1:])
     try: state = json.load(open(STATE))
@@ -179,6 +180,8 @@ def main():
     R += ["", "## Threads never distilled (%d)" % len(noinit), "- " + (" ".join(noinit) or "none")]
     R += ["", "## Open asks, oldest first (cut or close candidates when stale)"] + \
          (["- %dd, %d ask(s) — %s" % a for a in asks] or ["- none"])
+    R += ["", "## Direct asks still open after 3 days (`open-item`; ask the owner: done, parked, or still going?)",
+          "```", sh(["open-item", "list", "--older", "3"]).strip() or "none", "```"]
     R += ["", "## Audit", "```", sh(["bc-threads", "audit"]).strip(), "```",
           "", "## Client-doc gaps (last 5)", "```", "\n".join(sh(["bc-threads", "gaps"]).splitlines()[-5:]), "```"]
     text = "\n".join(R) + "\n"
