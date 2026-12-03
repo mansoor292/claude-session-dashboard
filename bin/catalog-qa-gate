@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+# catalog-qa-gate --catalog <Catalog.Oid> --version <Version.Id>
+# The catalog QA gate (Mansoor, 2026-12-03): every link box opens its product, the cover
+# renders. Exit 0 PASS, 1 FAIL (do not say live/ready), 2 could not run. Report in
+# ~/qa-gate-reports/<catalog>-<version>.md. Runs from its own worktree, brought up to
+# origin/master first, so a session's own (often stale) checkout does not matter.
+set -euo pipefail
+W=/home/ubuntu/Code/.worktrees/digitalCatalogs__qa-gate
+[ -d "$W" ] || { echo "catalog-qa-gate: $W is missing" >&2; exit 2; }
+cd "$W"
+git fetch -q origin master && git merge -q --ff-only origin/master >/dev/null 2>&1 || echo "catalog-qa-gate: could not bring $W up to master; running what is there" >&2
+exec pnpm --silent --filter @catalogs/e2e qa-gate -- "$@"
