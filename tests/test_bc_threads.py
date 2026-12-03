@@ -360,7 +360,9 @@ class DeliverTests(unittest.TestCase):
                 if "send-keys" in args: h.keys.append(args[-1])
         m.subprocess = types.SimpleNamespace(run=lambda args, **k: R(args, **k), CalledProcessError=Exception)
         m.sessions = lambda: {"s": dict(alive=True, status=h.status)}
-        m.time = types.SimpleNamespace(time=m.time.time, sleep=lambda x: None, strftime=m.time.strftime)
+        m.time = types.SimpleNamespace(time=m.time.time, sleep=lambda x: None, strftime=m.time.strftime,
+                                       gmtime=m.time.gmtime)
+        m.transcript_of = lambda n: None              # no transcript: the pane test applies
 
     def test_taken_when_session_goes_busy(self):
         self.status = "busy"; self.m.deliver("s", "hello there")
@@ -373,6 +375,52 @@ class DeliverTests(unittest.TestCase):
     def test_retyped_once_then_reported(self):
         with self.assertRaises(RuntimeError): self.m.deliver("s", "hello there")
         self.assertEqual(self.keys.count("Enter"), 2)
+
+    # -- 2026-12-02: a forked child was compacting when the mention was typed; the pane went
+    #    busy (with the compaction), the delivery was recorded, and the text was swallowed.
+    def _transcript(self, entries=()):
+        path = os.path.join(tempfile.mkdtemp(), "t.jsonl")
+        with open(path, "w") as f:
+            for ts, text in entries:
+                f.write(json.dumps({"type": "user", "timestamp": ts, "message": {"content": text}}) + "\n")
+        self.m.transcript_of = lambda n: path
+        return path
+
+    def _append(self, path, text, ts="2999-01-01T00:00:00.000Z"):
+        with open(path, "a") as f:
+            f.write(json.dumps({"type": "user", "timestamp": ts, "message": {"content": text}}) + "\n")
+
+    def test_busy_compaction_is_not_proof_of_delivery(self):
+        self._transcript(); self.status = "busy"
+        polls = iter(["busy"] * 5 + ["idle"] * 20 + ["busy"] * 5 + ["idle"] * 20)
+        self.m.sessions = lambda: {"s": dict(alive=True, status=next(polls, "idle"))}
+        with self.assertRaises(RuntimeError): self.m.deliver("s", "Basecamp \u2014 Worksheet Audit")
+        self.assertEqual(self.keys.count("Enter"), 2, "swallowed while busy, so it is typed again")
+
+    def test_taken_when_it_reaches_the_transcript(self):
+        path = self._transcript([("2000-01-01T00:00:00.000Z", "Basecamp \u2014 an old one")])
+        h = self
+        def status():
+            if h.keys.count("Enter") == 1 and not getattr(h, "done", False):
+                h._append(path, "<pasted_content>Basecamp \u2014   Worksheet Audit, read it</pasted_content>"); h.done = True
+            return {"s": dict(alive=True, status="busy")}
+        self.m.sessions = status
+        self.m.deliver("s", "Basecamp \u2014 Worksheet Audit, read it")
+        self.assertEqual(self.keys.count("Enter"), 1)
+
+    def test_queued_behind_a_busy_turn_is_waited_for_not_retyped(self):
+        path = self._transcript(); h = self; n = {"i": 0}
+        def status():
+            n["i"] += 1
+            if n["i"] == 40: h._append(path, "Basecamp \u2014 queued one")   # turn ends, queue drains
+            return {"s": dict(alive=True, status="busy" if n["i"] < 40 else "idle")}
+        self.m.sessions = status
+        self.m.deliver("s", "Basecamp \u2014 queued one")
+        self.assertEqual(self.keys.count("Enter"), 1, "a long busy spell is waited out, not double-typed")
+
+    def test_an_older_identical_message_does_not_count(self):
+        self._transcript([("2000-01-01T00:00:00.000Z", "Basecamp \u2014 same text")])
+        with self.assertRaises(RuntimeError): self.m.deliver("s", "Basecamp \u2014 same text")
 
     def test_prompt_ready(self):
         self.pane = "Resume full session\n  Enter to confirm"; self.assertFalse(self.m.prompt_ready("s"))

@@ -340,27 +340,108 @@ def ensure_bridge(name, wait=30):
     return False
 
 
+def transcript_of(name):
+    """The JSONL transcript of the live Claude session in tmux session `name`, or None."""
+    for f in glob.glob(os.path.expanduser("~/.claude*/sessions/*.json")):
+        try: d = json.load(open(f))
+        except Exception: continue
+        if (d.get("tmux") or "").split(":")[0] != name or not d.get("sessionId"): continue
+        if not (d.get("pid") and os.path.exists("/proc/%d" % d["pid"])): continue
+        cfg = os.path.dirname(os.path.dirname(f))
+        proj = (d.get("cwd") or "").replace("/", "-").replace(".", "-").replace("_", "-")
+        path = os.path.join(cfg, "projects", proj, d["sessionId"] + ".jsonl")
+        if os.path.exists(path): return path
+    return None
+
+
+def transcript_has(path, needle, since):
+    """Is there a user entry at or after `since` (ISO, UTC) whose text contains `needle`?"""
+    needle = " ".join(needle.split())
+    try: fh = open(path, "rb")
+    except (OSError, TypeError): return False
+    with fh:
+        for raw in fh:
+            if b'"user"' not in raw: continue
+            try: e = json.loads(raw.decode("utf-8", "replace"))
+            except Exception: continue
+            if e.get("type") != "user" or (e.get("timestamp") or "") < since: continue
+            c = (e.get("message") or {}).get("content")
+            t = c if isinstance(c, str) else " ".join(b.get("text", "") for b in c if isinstance(b, dict)) if isinstance(c, list) else ""
+            if needle in " ".join(t.split()): return True
+    return False
+
+
+def compacted_since(name, since):
+    """Has the session's transcript recorded a finished compaction at or after `since`?"""
+    path = transcript_of(name)
+    if not path: return False
+    try:
+        with open(path, "rb") as fh:
+            for raw in fh:
+                if b"compact_boundary" not in raw: continue
+                try: e = json.loads(raw.decode("utf-8", "replace"))
+                except Exception: continue
+                if e.get("subtype") == "compact_boundary" and (e.get("timestamp") or "") >= since: return True
+    except OSError: return False
+    return False
+
+
+DELIVER_POLLS = int(os.environ.get("BC_DELIVER_POLLS", "150"))   # x2s: how long a busy session may hold it
+
+
+def in_transcript(name, needle, since):
+    """True once the typed message is a user entry in the session's transcript; False when the
+    session has gone idle without it (swallowed); None when no transcript can be found (a
+    session that has not written one yet), so the caller falls back to watching the pane.
+    A busy session is waited out: a compaction or a running turn holds typed input."""
+    idle = 0
+    for i in range(DELIVER_POLLS):
+        time.sleep(2)
+        path = transcript_of(name)
+        if not path:
+            if i >= 2: return None
+            continue
+        if transcript_has(path, needle, since): return True
+        st = sessions().get(name, {}).get("status") or ""
+        idle = 0 if st in BLOCKED_STATUS else idle + 1
+        if idle >= 4: return False                      # idle ~8s and not there: it was lost
+    return False
+
+
 def deliver(name, text):
     """Type one line, then Enter — and check it was taken. A delivery typed into a TUI that
-    is still loading, or whose Enter is swallowed, leaves no trace; the session goes busy
-    within seconds when it really received a message. One retry, then it is reported."""
+    is still loading, or whose Enter is swallowed, leaves no trace. One retry, then reported.
+
+    The proof is the message in the session's own transcript. "The session went busy" was
+    the proof until 2026-12-02, and it lied: a child forked by `assign --fork` was starting
+    its /compact when Christy's Worksheet Audit was typed in; the pane went busy (with the
+    compaction), the delivery was recorded, and the text was swallowed. The child sat idle
+    for an hour waiting for a thread it had been told was coming. So now: wait for the
+    message to appear in the transcript; while the session is busy (a compaction, or a turn
+    it will queue behind) keep waiting; once it is idle and the message is still absent,
+    it was lost — type it again. Without a findable transcript the old pane test is used."""
     line = " ".join(text.split())
+    needle = line[:60]
     sock = socket_for(name)
     for attempt in (1, 2):
+        since = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(time.time() - 5))
         subprocess.run([TMUX, "-L", sock, "send-keys", "-t", name, "-l", line], check=True)
         time.sleep(0.6)
         subprocess.run([TMUX, "-L", sock, "send-keys", "-t", name, "Enter"], check=True)
         if name.startswith("_"): return                 # internal sessions: no status to wait on
-        for _ in range(12):
-            time.sleep(1)
-            st = sessions().get(name, {}).get("status") or ""
-            if st in BLOCKED_STATUS: return             # busy/waiting: it took the message
-        try:
-            pane = subprocess.run([TMUX, "-L", sock, "capture-pane", "-p", "-t", name + ":", "-S", "-30"],
-                                  capture_output=True, text=True, timeout=15).stdout
-        except Exception:
-            pane = ""
-        if line[:40] in pane: return                     # echoed as a submitted message
+        seen = in_transcript(name, needle, since)
+        if seen: return
+        if seen is None:                                # no transcript to read: the pane test
+            for _ in range(12):
+                time.sleep(1)
+                st = sessions().get(name, {}).get("status") or ""
+                if st in BLOCKED_STATUS: return         # busy/waiting: it took the message
+            try:
+                pane = subprocess.run([TMUX, "-L", sock, "capture-pane", "-p", "-t", name + ":", "-S", "-30"],
+                                      capture_output=True, text=True, timeout=15).stdout
+            except Exception:
+                pane = ""
+            if line[:40] in pane: return                 # echoed as a submitted message
         print("!! %s: delivery not taken (attempt %d) — retyping" % (name, attempt))
         note("hold", title="delivery", session=name, why="delivery not taken, attempt %d" % attempt)
     raise RuntimeError("delivery to %s was typed twice and never taken" % name)
@@ -2045,15 +2126,22 @@ def cmd_assign(a):
         # Give the thread to a CHILD of the named session rather than to the session itself.
         if (sessions().get(sess) or {}).get("status") in BLOCKED_STATUS:
             sys.exit("%s is mid-turn \u2014 try again when it is idle (forking now would copy a half-written transcript)" % sess)
+        forked = not client_doc(reg, proj)        # a fork compacts itself first; a split does not
+        started = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(time.time() - 5))
         child = spawn_child(reg, sess, proj, tid, title, d.get("app_url") or o.get("url") or "",
                             d.get("type") or o.get("kind") or "")
         if not child: sys.exit(1)
         save(reg)
-        print("waiting for %s to come up and compact\u2026" % child)
-        for _ in range(300):
+        print("waiting for %s to come up%s\u2026" % (child, " and compact" if forked else ""))
+        # "Alive and idle" alone came true in the second before the child's /compact began,
+        # and the mention was typed into the compaction (2026-12-02, Worksheet Audit). A
+        # forked child is ready only once its transcript shows the compaction finished.
+        for _ in range(600):
             time.sleep(1)
             info = sessions().get(child, {})
-            if info.get("alive") and (info.get("status") or "") not in BLOCKED_STATUS and not pane_blocked(child): break
+            if not (info.get("alive") and (info.get("status") or "") not in BLOCKED_STATUS and not pane_blocked(child)):
+                continue
+            if not forked or compacted_since(child, started): break
         sess = child
     else:
         register(reg, tid, proj, sess, kind=d.get("type") or o.get("kind") or "", title=title,

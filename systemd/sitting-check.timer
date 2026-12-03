@@ -1,8 +1,8 @@
 [Unit]
-Description=Hourly: nothing from Basecamp sits unanswered unnoticed
+Description=Every 15 min: nothing from Basecamp sits unanswered over 30 minutes unnoticed
 
 [Timer]
-OnCalendar=*-*-* *:47:00
+OnCalendar=*-*-* *:02/15:00
 Persistent=true
 AccuracySec=2min
 

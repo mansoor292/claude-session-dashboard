@@ -11,7 +11,7 @@ is the session's. It never posts to Basecamp, never cuts an epoch, never touches
 beyond `git fetch`.
 
   daily-review              full report -> ~/.claude/daily-review/<date>.md, then tell _dashboard
-  daily-review --hourly     only: mentions unanswered > 1h; speaks only when the list changes
+  daily-review --hourly     only: mentions unanswered > 30m (run every 15 min); speaks only when the list changes
   daily-review --print      full report to stdout, tell nobody
   daily-review --no-reply <comment id> [why]
                             mark one mention as needing no reply; it stops being listed.
@@ -28,6 +28,12 @@ NOREPLY = os.path.join(OUT, "no-reply.json")
 TMUX = "/usr/bin/tmux"
 THANKS = re.compile(r"^\W*(perfect|great|sweet|ok(ay)?|got it|understood|thank(s| you)|appreciate)[^?]{0,80}$", re.I)
 OURS = re.compile(r"\(us\)|^(AI|CatalogsAI)\b")
+# A short closing line that thanks or signs off, with no question in it ("checked, all good.
+# Thanks.") asks for nothing; flagging it sent _dashboard to check a thread that was done.
+CLOSER = re.compile(r"\b(thank(s| you)|all good|looks good|perfect|appreciate)\b", re.I)
+ASKING = re.compile(r"\b(please|pls|can you|could you|would you|need|draft|send|add|make|change|fix|update|"
+                    r"check|create|remove|redo|write|look|now|also|but)\b", re.I)
+SIT_HOURS = 0.5   # the sweep runs every 15 minutes; an assigned mention may sit 30 minutes, not an hour
 
 
 def sh(cmd, timeout=120):
@@ -100,7 +106,9 @@ def unanswered(own, min_hours=1.0, max_days=30):
         cid, who, ts, body = ents[last]
         if cid in noreply: continue
         text = " ".join(re.sub(r"<[^>]+>", " ", body).split())
-        if THANKS.match(re.sub(r"@(AI|CatalogsAI)\b", "", text).strip()): continue
+        bare = re.sub(r"@(AI|CatalogsAI)\b", "", text).strip()
+        if THANKS.match(bare): continue
+        if len(bare) <= 90 and "?" not in bare and CLOSER.search(bare) and not ASKING.search(bare): continue
         age = (now - datetime.datetime.strptime(ts, "%Y-%m-%d %H:%M")).total_seconds() / 3600
         if age < min_hours or age > max_days * 24: continue
         rows.append((age, tid, cid, sess, st, title[:40], who, text[:160]))
@@ -149,10 +157,10 @@ def main():
     sh(["bc-threads", "sync"], 600)
     own = places()
     if "--hourly" in sys.argv:
-        rows = unanswered(own, 1.0, 3)
+        rows = unanswered(own, SIT_HOURS, 3)
         sig = sorted(r[2] for r in rows)
         if rows and sig != state.get("hourly"):
-            tell("Sitting > 1h (daily-review --hourly): %d mention(s) with no reply from us — %s. Check the owner's pane; "
+            tell("Sitting > 30m (daily-review --hourly): %d mention(s) with no reply from us — %s. Check the owner's pane; "
                  "nudge it, or put the decision to Mansoor with the question UI and your own suggestion."
                  % (len(rows), " ; ".join(l[2:] for l in fmt_unanswered(rows))))
         state["hourly"] = sig; json.dump(state, open(STATE, "w"))
