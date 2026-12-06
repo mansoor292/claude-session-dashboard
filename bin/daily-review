@@ -71,11 +71,15 @@ def code_state(sessions):
         default = g("symbolic-ref", "-q", "--short", "refs/remotes/origin/HEAD") or "origin/main"
         lr = g("rev-list", "--left-right", "--count", default + "...HEAD").split()
         behind, ahead = (int(lr[0]), int(lr[1])) if len(lr) == 2 else (0, 0)
-        unpushed = g("rev-list", "--count", "@{u}..HEAD") or "no upstream"
+        # Unpushed = commits on no origin branch at all, i.e. work that exists only on this box.
+        # @{u} was wrong for worktrees: a branch tracking origin/main counted every unmerged commit
+        # as unpushed even after it was pushed to origin/<branch> (wt/vto-builder, 2026-12-06).
+        br = g("rev-parse", "--abbrev-ref", "HEAD")
+        unpushed = g("rev-list", "--count", "HEAD", "--not", "--remotes=origin") or "?"
         dirty = len([l for l in g("status", "--porcelain").splitlines() if l])
         if behind or dirty or unpushed not in ("0",):
             rows.append("- `%s` (%s) — %d behind / %d ahead of %s, unpushed %s, %d uncommitted file(s) — %s"
-                        % (cwd.replace(HOME, "~"), g("rev-parse", "--abbrev-ref", "HEAD"), behind, ahead,
+                        % (cwd.replace(HOME, "~"), br, behind, ahead,
                            default, unpushed, dirty, ", ".join(sorted(names))))
     return rows
 
