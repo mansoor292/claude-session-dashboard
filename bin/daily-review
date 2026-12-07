@@ -75,7 +75,11 @@ def code_state(sessions):
         # @{u} was wrong for worktrees: a branch tracking origin/main counted every unmerged commit
         # as unpushed even after it was pushed to origin/<branch> (wt/vto-builder, 2026-12-06).
         br = g("rev-parse", "--abbrev-ref", "HEAD")
-        unpushed = g("rev-list", "--count", "HEAD", "--not", "--remotes=origin") or "?"
+        # A commit cherry-picked onto the default branch keeps its content there under a new SHA,
+        # so it is saved too: only commits whose patch is missing upstream (git cherry "+") count.
+        only_here = set(g("rev-list", "HEAD", "--not", "--remotes=origin").split())
+        missing = {l.split()[1] for l in g("cherry", default, "HEAD").splitlines() if l.startswith("+ ")}
+        unpushed = str(len(only_here & missing))
         dirty = len([l for l in g("status", "--porcelain").splitlines() if l])
         if behind or dirty or unpushed not in ("0",):
             rows.append("- `%s` (%s) — %d behind / %d ahead of %s, unpushed %s, %d uncommitted file(s) — %s"
