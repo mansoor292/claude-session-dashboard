@@ -28,7 +28,7 @@ watermark and takes the batch on the next sweep.
 Site config lives in the registry (~/.claude/bc-threads.json), never in this file:
   ping_from / ping_repo_filter / ping_session / account / self
 """
-import json, os, re, subprocess, sys, time, html, argparse, glob, fcntl, calendar
+import json, os, re, subprocess, sys, time, html, argparse, glob, fcntl, calendar, tempfile
 
 BASECAMP = os.environ.get("BASECAMP_BIN", os.path.expanduser("~/.local/bin/basecamp"))
 TMUX     = os.environ.get("TMUX_BIN", "/usr/bin/tmux")
@@ -76,10 +76,23 @@ PING_HANDLE_RULE = _RULE % 'ping-reply %s "your questions"'
 
 # ---- registry -------------------------------------------------------------
 def load():
-    try:
-        with open(STORE) as f: reg = json.load(f)
-    except Exception:
-        reg = {}
+    # A registry that exists but will not parse is NEVER treated as empty. On 2026-12-07 21:06
+    # two saves raced on one shared .tmp file, a reader got half a file, fell back to {} and
+    # saved that: 120 tracked places became 2 and the client documents were gone, so every
+    # mention would have queued as unrouted. Retry a moment (a writer may be mid-replace),
+    # then stop rather than carry on from nothing.
+    reg = None
+    for attempt in range(25):
+        try:
+            with open(STORE) as f: reg = json.load(f)
+            break
+        except FileNotFoundError:
+            reg = {}; break
+        except Exception as e:
+            err = e; time.sleep(0.2)
+    if reg is None:
+        sys.exit("bc-threads: %s will not parse (%s); refusing to run on an empty registry. "
+                 "Restore it from a %s.bak-* copy." % (STORE, err, STORE))
     reg.setdefault("places", {})     # place id -> {session, project, kind, title, url, ...}
     reg.setdefault("hooks", {})      # project id -> {hook_id}      (refcounted by places)
     reg.setdefault("parents", {})    # recording id -> parent id    (cache: message -> board)
@@ -95,10 +108,38 @@ def load():
 
 
 def save(reg):
-    os.makedirs(os.path.dirname(STORE), exist_ok=True)
-    tmp = STORE + ".tmp"
-    with open(tmp, "w") as f: json.dump(reg, f, indent=1, sort_keys=True)
-    os.replace(tmp, STORE)                        # atomic: a crashed write never truncates
+    d = os.path.dirname(STORE)
+    os.makedirs(d, exist_ok=True)
+    # Refuse a save that would drop most tracked places at once: that is a lost registry, not
+    # an untrack (untrack removes one place per call). The attempted copy is kept for a look.
+    try:
+        with open(STORE) as f: on_disk = len((json.load(f).get("places") or {}))
+    except Exception:
+        on_disk = 0
+    if on_disk >= 10 and len(reg.get("places") or {}) < on_disk // 2:
+        keep = STORE + ".refused-%d" % int(time.time())
+        with open(keep, "w") as f: json.dump(reg, f, indent=1, sort_keys=True)
+        sys.exit("bc-threads: refusing to save a registry with %d places over one with %d; attempted "
+                 "copy kept at %s" % (len(reg.get("places") or {}), on_disk, keep))
+    # One backup per day, a week kept: the registry has no other copy short of a disk snapshot.
+    bak = STORE + ".bak-" + time.strftime("%Y-%m-%d", time.gmtime())
+    if on_disk and not os.path.exists(bak):
+        try:
+            import shutil
+            shutil.copy2(STORE, bak)
+            for old in sorted(glob.glob(STORE + ".bak-*"))[:-7]: os.remove(old)
+        except Exception: pass
+    # A temp file of its own per writer: a shared ".tmp" let two concurrent saves interleave
+    # and publish a half-written file (2026-12-07).
+    fd, tmp = tempfile.mkstemp(prefix=os.path.basename(STORE) + ".", suffix=".tmp", dir=d)
+    try:
+        with os.fdopen(fd, "w") as f:
+            json.dump(reg, f, indent=1, sort_keys=True); f.flush(); os.fsync(f.fileno())
+        os.replace(tmp, STORE)                    # atomic: a crashed write never truncates
+    except BaseException:
+        try: os.remove(tmp)
+        except OSError: pass
+        raise
 
 
 def note(kind, **kw):
