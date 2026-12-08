@@ -1,0 +1,10 @@
+[Unit]
+Description=Check the box's Claude login every 15 minutes
+
+[Timer]
+OnCalendar=*:02/15
+Persistent=true
+AccuracySec=1min
+
+[Install]
+WantedBy=timers.target

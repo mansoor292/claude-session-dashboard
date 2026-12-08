@@ -1,0 +1,11 @@
+[Unit]
+Description=WhatsApp Mansoor when the box's Claude login is about to expire, has expired, or is back
+
+[Service]
+Type=oneshot
+User=ubuntu
+Environment=HOME=/home/ubuntu
+Environment=PATH=/home/ubuntu/.local/bin:/usr/local/bin:/usr/bin:/bin
+# 2026-12-07/08: the login expired and every session, the head session included, dropped every
+# message for 20 hours with nobody told. Nothing on Claude can report its own login dying.
+ExecStart=/usr/local/bin/login-watch

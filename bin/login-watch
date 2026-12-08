@@ -1,0 +1,127 @@
+#!/usr/bin/env python3
+"""Tell Mansoor when the box's Claude login is about to expire, has expired, and is back.
+
+2026-12-07 21:22 to 2026-12-08 21:05 UTC the login hit its time limit. Every session, the
+head session included, answered each message with "Login reached its time limit · Please run
+/login" and did nothing for 20 hours; Christy pinged all day and nobody knew. Nothing that
+runs on Claude can report its own login dying, so this runs without Claude, every 15 minutes:
+
+  - `claude auth status --json` -> loggedIn, loginExpiresAt (a login lasts about 30 days)
+  - every live tmux pane: a NEW "Login reached its time limit" line means sessions are failing now
+
+Messages (each once): expiry within 3 days, within 1 day, DOWN, and BACK. On BACK it also
+types a line into _dashboard so it runs the catch-up (memory: login-outage-recovery).
+
+  login-watch            check and alert
+  login-watch --dry-run  print what it would send, change nothing
+Env for tests: LOGIN_WATCH_STATE, LOGIN_WATCH_STATUS_FILE (fake status JSON),
+LOGIN_WATCH_PANES_FILE (fake {pane: text} JSON), LOGIN_WATCH_NOW (epoch seconds).
+"""
+import json, os, subprocess, sys, time, calendar
+
+HOME = os.path.expanduser("~")
+STATE = os.environ.get("LOGIN_WATCH_STATE", os.path.join(HOME, ".claude", "login-watch.json"))
+CLAUDE = os.path.join(HOME, ".local", "bin", "claude")
+TO_WHATSAPP = os.environ.get("LOGIN_WATCH_WA", "134630128779319@lid")   # Mansoor's chat (his choice, 2026-12-08)
+ERR = "Login reached its time limit"
+DRY = "--dry-run" in sys.argv
+NOW = float(os.environ.get("LOGIN_WATCH_NOW") or time.time())
+
+
+def auth_status():
+    f = os.environ.get("LOGIN_WATCH_STATUS_FILE")
+    try:
+        if f: return json.load(open(f))
+        out = subprocess.run([CLAUDE, "auth", "status", "--json"], capture_output=True, text=True, timeout=60).stdout
+        return json.loads(out)
+    except Exception as e:
+        return {"error": str(e)[:200]}
+
+
+def pane_errors():
+    """{pane: number of login-error lines in its recent scrollback}"""
+    f = os.environ.get("LOGIN_WATCH_PANES_FILE")
+    if f: panes = json.load(open(f))
+    else:
+        panes = {}
+        names = subprocess.run(["tmux", "ls", "-F", "#S"], capture_output=True, text=True).stdout.split()
+        for n in names:
+            panes[n] = subprocess.run(["tmux", "capture-pane", "-p", "-J", "-S", "-300", "-t", n + ":"],
+                                      capture_output=True, text=True).stdout
+    return {n: t.count(ERR) for n, t in panes.items()}
+
+
+def iso_epoch(s):
+    try: return calendar.timegm(time.strptime(s[:19], "%Y-%m-%dT%H:%M:%S"))
+    except Exception: return None
+
+
+def when(ts):
+    return time.strftime("%a %d %b %H:%M UTC", time.gmtime(ts))
+
+
+def send(text):
+    if DRY:
+        print("WOULD SEND:", text); return True
+    r = subprocess.run([os.environ.get("LOGIN_WATCH_WA_BIN", "/usr/local/bin/wa-threads"), "reply", TO_WHATSAPP, text], capture_output=True, text=True, timeout=60)
+    if r.returncode != 0: print("whatsapp send failed:", (r.stderr or r.stdout).strip()[:200], file=sys.stderr)
+    return r.returncode == 0
+
+
+def tell_dashboard(text):
+    if DRY:
+        print("WOULD TELL _dashboard:", text); return
+    subprocess.run([os.environ.get("LOGIN_WATCH_BC_BIN", "/usr/local/bin/bc-threads"), "tell", "_dashboard", text], capture_output=True, text=True, timeout=120)
+
+
+def main():
+    try: st = json.load(open(STATE))
+    except Exception: st = {}
+    a = auth_status()
+    exp = iso_epoch(a.get("loginExpiresAt") or "")
+    counts = pane_errors()
+    # First run: today's scrollback is the baseline, not news (it still holds the 12-07/08 errors).
+    prev = st["pane_errors"] if "pane_errors" in st else counts
+    rising = sorted(n for n, c in counts.items() if c > int(prev.get(n, 0)))
+    logged_in = bool(a.get("loggedIn")) and (exp is None or exp > NOW)
+    down = (not logged_in and "error" not in a) or bool(rising)
+    msgs = []
+
+    if down and not st.get("down_since"):
+        st["down_since"] = NOW
+        why = ("sessions answering \"%s\": %s" % (ERR, ", ".join(rising[:6]))) if rising else "claude auth status: not logged in"
+        msgs.append("Box alert: the Claude login on the dev box has expired (%s). Nothing is being handled "
+                    "until someone runs /login there, in any session or the 'login' tmux window." % why)
+    elif st.get("down_since") and logged_in and not rising:
+        msgs.append("Box: the Claude login is back (down since %s, expires %s). _dashboard is catching up on "
+                    "what was missed." % (when(st["down_since"]), when(exp) if exp else "?"))
+        tell_dashboard("login-watch: the Claude login is back after an outage since %s. Run the login-outage-recovery "
+                       "catch-up: survey panes for '%s', tell each session its missed inputs, answer anyone waiting."
+                       % (when(st["down_since"]), ERR))
+        st.pop("down_since", None)
+    elif logged_in and exp:
+        left = exp - NOW
+        warned = st.get("warned") or {}
+        key = str(int(exp))
+        for days in (1, 3):                 # the tightest threshold that applies, once
+            if left < days * 86400 and str(days) not in (warned.get(key) or []):
+                msgs.append("Box: the Claude login on the dev box expires %s (%s). Run /login there before then, "
+                            "or every session stops answering." % (when(exp), "in under %d day%s" % (days, "s" if days > 1 else "")))
+                warned = {key: (warned.get(key) or []) + [str(d) for d in (3, 1) if d >= days]}
+                break
+        st["warned"] = warned
+
+    sent_all = all([send(m) for m in msgs])
+    if not sent_all:                          # keep the old flags so the next run tries again
+        try: st = json.load(open(STATE))
+        except Exception: st = {}
+    st.update({"checked": NOW, "pane_errors": counts, "login_expires": exp, "logged_in": logged_in,
+               "last_error": a.get("error", "")})
+    if not DRY:
+        tmp = STATE + ".tmp"
+        json.dump(st, open(tmp, "w"), indent=1); os.replace(tmp, STATE)
+    print("logged_in=%s expires=%s rising=%s sent=%d" % (logged_in, when(exp) if exp else "?", rising, len(msgs)))
+
+
+if __name__ == "__main__":
+    main()
