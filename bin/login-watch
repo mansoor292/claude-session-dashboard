@@ -9,7 +9,7 @@ runs on Claude can report its own login dying, so this runs without Claude, ever
   - `claude auth status --json` -> loggedIn, loginExpiresAt (a login lasts about 30 days)
   - every live tmux pane: a NEW "Login reached its time limit" line means sessions are failing now
 
-Messages (each once): expiry within 3 days, within 1 day, DOWN, and BACK. On BACK it also
+Messages (each once, WhatsApp + Basecamp ping): expiry within 3 days, within 1 day, DOWN, and BACK. On BACK it also
 types a line into _dashboard so it runs the catch-up (memory: login-outage-recovery).
 
   login-watch            check and alert
@@ -17,13 +17,15 @@ types a line into _dashboard so it runs the catch-up (memory: login-outage-recov
 Env for tests: LOGIN_WATCH_STATE, LOGIN_WATCH_STATUS_FILE (fake status JSON),
 LOGIN_WATCH_PANES_FILE (fake {pane: text} JSON), LOGIN_WATCH_NOW (epoch seconds).
 """
-import json, os, subprocess, sys, time, calendar
+import json, os, re, subprocess, sys, time, calendar
 
 HOME = os.path.expanduser("~")
 STATE = os.environ.get("LOGIN_WATCH_STATE", os.path.join(HOME, ".claude", "login-watch.json"))
 CLAUDE = os.path.join(HOME, ".local", "bin", "claude")
 TO_WHATSAPP = os.environ.get("LOGIN_WATCH_WA", "134630128779319@lid")   # Mansoor's chat (his choice, 2026-12-08)
+TO_BASECAMP = os.environ.get("LOGIN_WATCH_PING", "48589606")             # ping circle: AI + Mansoor Razzaq
 ERR = "Login reached its time limit"
+ERR_LINE = re.compile(r"(?m)^\s*[\u25cf\u23fa]\s+" + re.escape(ERR))
 DRY = "--dry-run" in sys.argv
 NOW = float(os.environ.get("LOGIN_WATCH_NOW") or time.time())
 
@@ -48,7 +50,9 @@ def pane_errors():
         for n in names:
             panes[n] = subprocess.run(["tmux", "capture-pane", "-p", "-J", "-S", "-300", "-t", n + ":"],
                                       capture_output=True, text=True).stdout
-    return {n: t.count(ERR) for n, t in panes.items()}
+    # Only Claude's own reply line counts ("● Login reached ..."): a pane that merely quotes the
+    # phrase (the head session discussing an outage) raised a false DOWN on 2026-12-09.
+    return {n: len(ERR_LINE.findall(t)) for n, t in panes.items()}
 
 
 def iso_epoch(s):
@@ -61,11 +65,20 @@ def when(ts):
 
 
 def send(text):
+    """WhatsApp (his self-chat, so it may not buzz) AND a Basecamp ping from the AI account, which
+    pushes to his phone (Mansoor, 2026-12-08). Counts as sent when either one goes out."""
     if DRY:
         print("WOULD SEND:", text); return True
-    r = subprocess.run([os.environ.get("LOGIN_WATCH_WA_BIN", "/usr/local/bin/wa-threads"), "reply", TO_WHATSAPP, text], capture_output=True, text=True, timeout=60)
-    if r.returncode != 0: print("whatsapp send failed:", (r.stderr or r.stdout).strip()[:200], file=sys.stderr)
-    return r.returncode == 0
+    ok = False
+    for cmd in ([os.environ.get("LOGIN_WATCH_WA_BIN", "/usr/local/bin/wa-threads"), "reply", TO_WHATSAPP, text],
+                [os.environ.get("LOGIN_WATCH_BC_BIN", "/usr/local/bin/bc-threads"), "ping-reply", TO_BASECAMP, text, "--session", "login-watch"]):
+        try:
+            r = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
+            if r.returncode == 0: ok = True
+            else: print("%s failed: %s" % (os.path.basename(cmd[0]), (r.stderr or r.stdout).strip()[:200]), file=sys.stderr)
+        except Exception as e:
+            print("%s failed: %s" % (os.path.basename(cmd[0]), e), file=sys.stderr)
+    return ok
 
 
 def tell_dashboard(text):
