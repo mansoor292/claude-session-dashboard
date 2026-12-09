@@ -28,7 +28,7 @@ watermark and takes the batch on the next sweep.
 Site config lives in the registry (~/.claude/bc-threads.json), never in this file:
   ping_from / ping_repo_filter / ping_session / account / self
 """
-import json, os, re, subprocess, sys, time, html, argparse, glob, fcntl, calendar, tempfile
+import json, os, re, subprocess, sys, time, html, argparse, glob, fcntl, calendar, tempfile, copy
 
 BASECAMP = os.environ.get("BASECAMP_BIN", os.path.expanduser("~/.local/bin/basecamp"))
 TMUX     = os.environ.get("TMUX_BIN", "/usr/bin/tmux")
@@ -75,24 +75,66 @@ PING_HANDLE_RULE = _RULE % 'ping-reply %s "your questions"'
 
 
 # ---- registry -------------------------------------------------------------
+_MISSING = object()
+_BASES = {}          # id(reg) -> (reg, the registry as this process last read or wrote it)
+
+
+def _read_store():
+    """(registry, None), ({}, None) when there is no file, or (None, error) when it will not parse."""
+    err = None
+    for attempt in range(25):
+        try:
+            with open(STORE) as f: return json.load(f), None
+        except FileNotFoundError:
+            return {}, None
+        except Exception as e:
+            err = e; time.sleep(0.2)
+    return None, err
+
+
+def _merge3(base, ours, theirs, wm=False):
+    """Fold another writer's changes (base -> theirs) into ours, in place.
+
+    Every command loads the registry, talks to Basecamp for a while, then saves. Two of them
+    overlapping meant the later save wrote back its stale copy and silently undid the other's
+    work: a reply's tracked place, a sweep's watermark, an untrack. In a test, 8 processes
+    adding 15 places each kept 23 of 120 (2026-12-09). So save() re-reads the file under a
+    lock and keeps what the other writer changed wherever this one did not. Where both
+    changed the same key: dicts merge key by key, lists keep both sides' additions and
+    removals, a *last_id watermark takes the higher value, anything else is ours. Dicts are
+    merged in place so a caller still holding reg["places"] keeps a live reference.
+    """
+    for k in set(base) | set(ours) | set(theirs):
+        b, o, t = base.get(k, _MISSING), ours.get(k, _MISSING), theirs.get(k, _MISSING)
+        w = wm or str(k).endswith("last_id")
+        if t == b or t == o: continue                       # they did not touch it
+        if o == b:                                          # only they changed it
+            if t is _MISSING: ours.pop(k, None)
+            elif isinstance(o, dict) and isinstance(t, dict): _merge3(o, o, t, w)
+            else: ours[k] = copy.deepcopy(t)
+        elif isinstance(o, dict) and isinstance(t, dict):   # both changed: go one level down
+            _merge3(b if isinstance(b, dict) else {}, o, t, w)
+        elif isinstance(o, list) and isinstance(t, list):
+            bl = b if isinstance(b, list) else []
+            o[:] = [x for x in o if not (x in bl and x not in t)] + \
+                   [x for x in t if x not in bl and x not in o]
+        elif w and isinstance(o, int) and isinstance(t, int) and not isinstance(o, bool):
+            ours[k] = max(o, t)                             # a watermark never moves back
+
+
 def load():
     # A registry that exists but will not parse is NEVER treated as empty. On 2026-12-07 21:06
     # two saves raced on one shared .tmp file, a reader got half a file, fell back to {} and
     # saved that: 120 tracked places became 2 and the client documents were gone, so every
     # mention would have queued as unrouted. Retry a moment (a writer may be mid-replace),
     # then stop rather than carry on from nothing.
-    reg = None
-    for attempt in range(25):
-        try:
-            with open(STORE) as f: reg = json.load(f)
-            break
-        except FileNotFoundError:
-            reg = {}; break
-        except Exception as e:
-            err = e; time.sleep(0.2)
+    reg, err = _read_store()
     if reg is None:
         sys.exit("bc-threads: %s will not parse (%s); refusing to run on an empty registry. "
                  "Restore it from a %s.bak-* copy." % (STORE, err, STORE))
+    # What this process saw, before it changes anything (the defaults below included): save()
+    # folds in whatever other writers changed since, instead of overwriting it.
+    _BASES[id(reg)] = (reg, copy.deepcopy(reg))
     reg.setdefault("places", {})     # place id -> {session, project, kind, title, url, ...}
     reg.setdefault("hooks", {})      # project id -> {hook_id}      (refcounted by places)
     reg.setdefault("parents", {})    # recording id -> parent id    (cache: message -> board)
@@ -110,12 +152,21 @@ def load():
 def save(reg):
     d = os.path.dirname(STORE)
     os.makedirs(d, exist_ok=True)
+    # Writers queue here for the read-merge-write only, never across a Basecamp call, so a
+    # reply never waits on a two-minute sweep (that one holds its own ".lock").
+    with open(STORE + ".write.lock", "a") as lk:
+        fcntl.flock(lk, fcntl.LOCK_EX)
+        _save_locked(reg, d)
+
+
+def _save_locked(reg, d):
+    disk, _ = _read_store()
+    seen = _BASES.get(id(reg))
+    if disk and seen and seen[0] is reg:
+        _merge3(seen[1], reg, disk)
     # Refuse a save that would drop most tracked places at once: that is a lost registry, not
     # an untrack (untrack removes one place per call). The attempted copy is kept for a look.
-    try:
-        with open(STORE) as f: on_disk = len((json.load(f).get("places") or {}))
-    except Exception:
-        on_disk = 0
+    on_disk = len((disk or {}).get("places") or {})
     if on_disk >= 10 and len(reg.get("places") or {}) < on_disk // 2:
         keep = STORE + ".refused-%d" % int(time.time())
         with open(keep, "w") as f: json.dump(reg, f, indent=1, sort_keys=True)
@@ -140,6 +191,7 @@ def save(reg):
         try: os.remove(tmp)
         except OSError: pass
         raise
+    _BASES[id(reg)] = (reg, copy.deepcopy(reg))   # the next save merges from here
 
 
 def note(kind, **kw):

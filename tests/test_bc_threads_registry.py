@@ -55,8 +55,52 @@ def t_missing_is_empty(d):
     m = mod(os.path.join(d, "none.json")); r = m.load()
     return r["places"] == {}, "missing file loads as empty"
 
+def t_interleaved_writers_keep_both(d):
+    """A reply and the sweep each load, change different things, save: neither change is lost."""
+    store = os.path.join(d, "reg.json")
+    base = full(); base["places"]["0"]["ours"] = [1]; base["places"]["gone"] = {"session": "x"}
+    base["mention_last_id"] = 100
+    json.dump(base, open(store, "w"))
+    a, b = mod(store), mod(store)
+    ra = a.load(); rb = b.load()
+    places_ref = ra["places"]                         # a caller holding a sub-dict across save
+    rb["places"]["new-b"] = {"session": "b"}          # B tracks a place
+    rb["places"]["0"]["ours"].append(2)               # B records a posted comment
+    del rb["places"]["gone"]                          # B untracks a place
+    rb["mention_last_id"] = 150                       # B moves the watermark on
+    b.save(rb)
+    ra["places"]["new-a"] = {"session": "a"}          # A, from its stale copy
+    ra["places"]["0"]["ours"].append(3)
+    ra["mention_last_id"] = 120
+    a.save(ra)
+    places_ref["after"] = {"session": "a"}            # A keeps using its reference, saves again
+    a.save(ra)
+    r = json.load(open(store)); p = r["places"]
+    probs = []
+    if "new-b" not in p: probs.append("B's new place lost")
+    if "new-a" not in p: probs.append("A's new place lost")
+    if "after" not in p: probs.append("A's change after its first save lost")
+    if "gone" in p: probs.append("B's untrack undone")
+    if sorted(p["0"].get("ours") or []) != [1, 2, 3]: probs.append("ours=%s, want [1,2,3]" % p["0"].get("ours"))
+    if r.get("mention_last_id") != 150: probs.append("watermark %s, want 150" % r.get("mention_last_id"))
+    return not probs, "; ".join(probs) or "both writers' changes kept, untrack kept, watermark never moves back"
+
+def _adder(args):
+    store, i = args
+    m = mod(store)
+    for j in range(15):
+        r = m.load(); r["places"]["w%d-%d" % (i, j)] = {}; m.save(r)
+    return True
+
+def t_racing_adds_all_kept(d):
+    store = os.path.join(d, "reg.json"); json.dump(full(), open(store, "w"))
+    with mp.Pool(8) as p: p.map(_adder, [(store, i) for i in range(8)])
+    got = [k for k in json.load(open(store))["places"] if k.startswith("w")]
+    return len(got) == 120, "8 processes x 15 tracks at once: %d of 120 kept" % len(got)
+
 fails = 0
-for t in (t_corrupt_not_empty, t_shrink_refused, t_concurrent_saves_stay_valid, t_missing_is_empty):
+for t in (t_corrupt_not_empty, t_shrink_refused, t_concurrent_saves_stay_valid, t_missing_is_empty,
+          t_interleaved_writers_keep_both, t_racing_adds_all_kept):
     with tempfile.TemporaryDirectory() as d:
         ok, msg = t(d)
     print(("PASS " if ok else "FAIL ") + t.__name__ + ": " + msg); fails += (not ok)
