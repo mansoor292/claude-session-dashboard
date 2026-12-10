@@ -122,10 +122,23 @@ def t_transcript_no_double_append(d):
     n5, n6 = txt.count("\n#### 5 "), txt.count("\n#### 6 ")
     return n5 == 1 and n6 == 1, "comment 5 written %d time(s), comment 6 %d" % (n5, n6)
 
+def t_todo_opening_has_description(d):
+    """A to-do's ask is its description; its content is only the title."""
+    m = mod(os.path.join(d, "reg.json"))
+    m.TRDIR = d
+    m.is_campfire = lambda reg, tid: False
+    m.thread_comments = lambda p, t: []
+    m.opening_record = lambda *a, **k: {"id": 901, "content": "Update the codes", "_what": "to-do",
+                                         "description": "<div>Codes: C83CM, C83FB</div>",
+                                         "creator": {"name": "AI"}, "created_at": "2026-12-10T15:24"}
+    m.sync_transcript({}, "1", "901")
+    txt = open(os.path.join(d, "901.md")).read()
+    return "C83CM" in txt and "Update the codes" in txt, "to-do body in transcript: %s" % ("C83CM" in txt)
+
 fails = 0
 for t in (t_corrupt_not_empty, t_shrink_refused, t_concurrent_saves_stay_valid, t_missing_is_empty,
           t_interleaved_writers_keep_both, t_racing_adds_all_kept, t_client_doc_path_is_absolute,
-          t_transcript_no_double_append):
+          t_transcript_no_double_append, t_todo_opening_has_description):
     with tempfile.TemporaryDirectory() as d:
         ok, msg = t(d)
     print(("PASS " if ok else "FAIL ") + t.__name__ + ": " + msg); fails += (not ok)

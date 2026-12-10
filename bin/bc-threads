@@ -1429,6 +1429,16 @@ def opening_record(project, tid, kind=None):
     return {}
 
 
+def opening_body(m):
+    """A message's body is its content; a to-do's content is only its title and the ask is in
+    its description (the Classic Industries codes reached a session's transcript as a bare
+    title, 2026-12-10). Show both when both exist."""
+    c, desc = detag(m.get("content")), detag(m.get("description"))
+    if desc and desc.strip() and desc.strip() != (c or "").strip():
+        return (c + "\n\n" + desc) if c else desc
+    return c or desc
+
+
 def brief_hint(tid):
     """Point at the distilled brief when bc-epoch has one — goal, decisions, open asks.
 
@@ -1474,7 +1484,7 @@ def sync_transcript(reg, project, thread_id, title="", url="", write=True, edite
                     f.write("\n#### %s · %s · %s (%s)\n\n%s\n"
                             % (m["id"], (m.get("creator") or {}).get("name") or "someone",
                                (m.get("created_at") or "")[:16].replace("T", " "), m.get("_what") or "post",
-                               detag(m.get("content") or m.get("description"))))
+                               opening_body(m)))
             except Exception: pass
     if fresh:
         # Two writers (the sweep delivering a mention, a session's own `sync` before it
