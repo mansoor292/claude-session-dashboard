@@ -287,12 +287,18 @@ the owner or the head session as their delegate; cuts always need a person's nam
 
 **Wire the email gate.** It is a hook, so it must be in Claude Code's settings for every
 account the box uses (deny rules do not apply under `--dangerously-skip-permissions`; hooks
-do). Match the send tools your tools expose, for example:
+do). Match the email-send tools your MCP servers expose, and nothing wider. The original box
+uses:
 
 ```json
-{ "hooks": { "PreToolUse": [ { "matcher": "mcp__.*__(send_message|send_email|send_draft)",
-    "hooks": [ { "type": "command", "command": "/usr/local/bin/email-send-gate" } ] } ] } }
+{ "hooks": { "PreToolUse": [ {
+    "matcher": "mcp__AI-SDR__gmail_send_message|mcp__AI-SDR__approve_prospect_draft|mcp__claude_ai_Gmail__send_.*|mcp__.*__send_email",
+    "hooks": [ { "type": "command", "command": "/usr/local/bin/email-send-gate", "timeout": 30 } ] } ] } }
 ```
+
+Approving an outreach draft for scheduled sending counts as a send. A chat or marketplace
+`send_message` that is not email is deliberately not matched. Settings changes reach running
+sessions without a restart.
 
 A send made by a script through Bash (an API call with a mail key) is not a tool call and is
 not covered by the hook; the session rule and key scoping cover that path.
