@@ -108,9 +108,24 @@ def t_client_doc_path_is_absolute(d):
     got = json.load(open(store)).get("client_docs", {}).get("777")
     return bool(got) and os.path.isabs(got) and os.path.isfile(got), "stored %r" % got
 
+def t_transcript_no_double_append(d):
+    """The sweep and a session's sync both read last_id 0 and both append: one copy only."""
+    m = mod(os.path.join(d, "reg.json"))
+    m.TRDIR = d
+    m.is_campfire = lambda reg, tid: False
+    m.opening_record = lambda *a, **k: {}
+    m.thread_comments = lambda p, t: [{"id": 5, "content": "hi", "creator": {"name": "C"}, "created_at": "2026-12-09T15:22"},
+                                       {"id": 6, "content": "more", "creator": {"name": "C"}, "created_at": "2026-12-09T15:23"}]
+    r1, r2 = {}, {}                                   # two processes, both stale
+    m.sync_transcript(r1, "1", "900"); m.sync_transcript(r2, "1", "900")
+    txt = open(os.path.join(d, "900.md")).read()
+    n5, n6 = txt.count("\n#### 5 "), txt.count("\n#### 6 ")
+    return n5 == 1 and n6 == 1, "comment 5 written %d time(s), comment 6 %d" % (n5, n6)
+
 fails = 0
 for t in (t_corrupt_not_empty, t_shrink_refused, t_concurrent_saves_stay_valid, t_missing_is_empty,
-          t_interleaved_writers_keep_both, t_racing_adds_all_kept, t_client_doc_path_is_absolute):
+          t_interleaved_writers_keep_both, t_racing_adds_all_kept, t_client_doc_path_is_absolute,
+          t_transcript_no_double_append):
     with tempfile.TemporaryDirectory() as d:
         ok, msg = t(d)
     print(("PASS " if ok else "FAIL ") + t.__name__ + ": " + msg); fails += (not ok)

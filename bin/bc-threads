@@ -1477,8 +1477,16 @@ def sync_transcript(reg, project, thread_id, title="", url="", write=True, edite
                                detag(m.get("content") or m.get("description"))))
             except Exception: pass
     if fresh:
-        with open(path, "a") as f:
+        # Two writers (the sweep delivering a mention, a session's own `sync` before it
+        # replies) can both start from the same last_id and both append the same comments:
+        # 1-4 doubled entries per busy thread since November. Under a lock on the file, skip
+        # any comment whose marker is already in it.
+        with open(path, "a+") as f:
+            fcntl.flock(f, fcntl.LOCK_EX)
+            f.seek(0)
+            have = set(re.findall(r"(?m)^#### (\d+) \u00b7 ", f.read()))
             for c in fresh:
+                if str(c["id"]) in have: continue
                 who = (c.get("creator") or {}).get("name") or "someone"
                 when = (c.get("created_at") or "")[:16].replace("T", " ")
                 f.write("\n#### %s · %s · %s\n\n%s\n"
