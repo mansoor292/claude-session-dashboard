@@ -2176,7 +2176,9 @@ def cmd_client_doc(a):
     """Register (or show) the client document a project's fresh sessions are seeded with."""
     reg = load(); docs = reg.setdefault("client_docs", {})
     if a.path:
-        p = os.path.expanduser(a.path)
+        # Absolute, always: a session in its worktree typing docs/clients/x.md stored that
+        # relative path, and every other cwd then read the document as MISSING (2026-12-09).
+        p = os.path.abspath(os.path.expanduser(a.path))
         if not os.path.isfile(p): sys.exit("no such file: %s" % p)
         docs[str(a.project)] = p; save(reg)
         print("project %s -> %s (%d chars)" % (a.project, p, os.path.getsize(p)))

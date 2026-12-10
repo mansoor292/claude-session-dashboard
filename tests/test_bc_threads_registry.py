@@ -98,9 +98,19 @@ def t_racing_adds_all_kept(d):
     got = [k for k in json.load(open(store))["places"] if k.startswith("w")]
     return len(got) == 120, "8 processes x 15 tracks at once: %d of 120 kept" % len(got)
 
+def t_client_doc_path_is_absolute(d):
+    """A session in its worktree registers docs/clients/x.md: other cwds must still find it."""
+    store = os.path.join(d, "reg.json"); json.dump(full(), open(store, "w"))
+    os.makedirs(os.path.join(d, "wt", "docs", "clients")); open(os.path.join(d, "wt", "docs", "clients", "x.md"), "w").write("# x\n")
+    env = dict(os.environ, BC_THREADS_FILE=store)
+    subprocess.run([sys.executable, os.path.abspath(BIN), "client-doc", "777", "docs/clients/x.md"],
+                   cwd=os.path.join(d, "wt"), env=env, capture_output=True, text=True, timeout=60)
+    got = json.load(open(store)).get("client_docs", {}).get("777")
+    return bool(got) and os.path.isabs(got) and os.path.isfile(got), "stored %r" % got
+
 fails = 0
 for t in (t_corrupt_not_empty, t_shrink_refused, t_concurrent_saves_stay_valid, t_missing_is_empty,
-          t_interleaved_writers_keep_both, t_racing_adds_all_kept):
+          t_interleaved_writers_keep_both, t_racing_adds_all_kept, t_client_doc_path_is_absolute):
     with tempfile.TemporaryDirectory() as d:
         ok, msg = t(d)
     print(("PASS " if ok else "FAIL ") + t.__name__ + ": " + msg); fails += (not ok)
