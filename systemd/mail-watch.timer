@@ -1,0 +1,11 @@
+[Unit]
+Description=Weekdays 9am, 1pm, 4:30pm Eastern: mail check for Christy
+
+[Timer]
+OnCalendar=Mon..Fri 09:00 America/New_York
+OnCalendar=Mon..Fri 13:00 America/New_York
+OnCalendar=Mon..Fri 16:30 America/New_York
+AccuracySec=1min
+
+[Install]
+WantedBy=timers.target

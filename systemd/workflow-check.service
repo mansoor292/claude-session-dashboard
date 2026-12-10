@@ -1,0 +1,10 @@
+[Unit]
+Description=Daily Workflow Check routine, moved from claude.ai (Mansoor 2026-11-29)
+
+[Service]
+Type=oneshot
+TimeoutStartSec=3h
+User=ubuntu
+Environment=HOME=/home/ubuntu
+Environment=PATH=/home/ubuntu/.local/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=/home/ubuntu/session-dashboard/bin/routine-tick /home/ubuntu/Code/routines/workflow-check

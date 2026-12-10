@@ -22,8 +22,12 @@ import json, os, re, subprocess, sys, time, calendar
 HOME = os.path.expanduser("~")
 STATE = os.environ.get("LOGIN_WATCH_STATE", os.path.join(HOME, ".claude", "login-watch.json"))
 CLAUDE = os.path.join(HOME, ".local", "bin", "claude")
-TO_WHATSAPP = os.environ.get("LOGIN_WATCH_WA", "134630128779319@lid")   # Mansoor's chat (his choice, 2026-12-08)
-TO_BASECAMP = os.environ.get("LOGIN_WATCH_PING", "48589606")             # ping circle: AI + Mansoor Razzaq
+def _owner():
+    """Private owner identifiers live in ~/.claude/owner.json, never in this (public) repo."""
+    try: return json.load(open(os.path.join(HOME, ".claude", "owner.json")))
+    except Exception: return {}
+TO_WHATSAPP = os.environ.get("LOGIN_WATCH_WA") or _owner().get("alert_whatsapp") or ""          # the owner's own chat
+TO_BASECAMP = os.environ.get("LOGIN_WATCH_PING") or _owner().get("alert_basecamp_circle") or "" # ping circle with the owner
 ERR = "Login reached its time limit"
 ERR_LINE = re.compile(r"(?m)^\s*[\u25cf\u23fa]\s+" + re.escape(ERR))
 DRY = "--dry-run" in sys.argv
@@ -70,8 +74,11 @@ def send(text):
     if DRY:
         print("WOULD SEND:", text); return True
     ok = False
-    for cmd in ([os.environ.get("LOGIN_WATCH_WA_BIN", "/usr/local/bin/wa-threads"), "reply", TO_WHATSAPP, text],
-                [os.environ.get("LOGIN_WATCH_BC_BIN", "/usr/local/bin/bc-threads"), "ping-reply", TO_BASECAMP, text, "--session", "login-watch"]):
+    chans = []
+    if TO_WHATSAPP: chans.append([os.environ.get("LOGIN_WATCH_WA_BIN", "/usr/local/bin/wa-threads"), "reply", TO_WHATSAPP, text])
+    if TO_BASECAMP: chans.append([os.environ.get("LOGIN_WATCH_BC_BIN", "/usr/local/bin/bc-threads"), "ping-reply", TO_BASECAMP, text, "--session", "login-watch"])
+    if not chans: print("login-watch: no alert channel in ~/.claude/owner.json", file=sys.stderr)
+    for cmd in chans:
         try:
             r = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
             if r.returncode == 0: ok = True

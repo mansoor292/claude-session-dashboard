@@ -1,0 +1,9 @@
+[Unit]
+Description=Wake christy-mail-watch for a mail check (Mansoor 2026-11-21)
+
+[Service]
+Type=oneshot
+User=ubuntu
+Environment=HOME=/home/ubuntu
+Environment=PATH=/home/ubuntu/.local/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=/home/ubuntu/session-dashboard/bin/mail-watch-tick

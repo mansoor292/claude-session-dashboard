@@ -1,29 +1,38 @@
 #!/usr/bin/env bash
 # chrome-for — give a Claude session a real Chrome on a virtual display, viewable in a browser.
 #
-#   chrome-for <session>            start (or report) Chrome + viewer for this session
-#   chrome-for <session> stop       stop everything for it; the profile (logins) is kept
-#   chrome-for <session> status     endpoints, pids, viewer URL
-#   chrome-for list                 every session that has one
+#   chrome-for <session>              start (or report) Chrome + viewer for this session
+#   chrome-for <session> stop         stop everything for it; the profile (logins) is kept
+#   chrome-for <session> status       endpoints, pids, viewer URL
+#   chrome-for <session> link [secs]  mint a ONE-TIME viewer link (unused, it expires in 24h)
+#   chrome-for <session> revoke       burn every unused link and cut every viewer off
+#   chrome-for list                   every session that has one
 #
-# What runs, per session, all bound to localhost:
+# What runs, per session:
 #   Xvfb :<display>                 a virtual screen, 1600x1000
 #   google-chrome                   a REAL Chrome (not headless) on that screen, with
-#                                   --remote-debugging-port so the session drives it over
-#                                   CDP (Playwright: chromium.connectOverCDP(url))
-#   x11vnc                          shares the screen, VNC-password protected
-#   websockify + noVNC              serves the screen to a browser on one port
+#                                   --remote-debugging-port on 127.0.0.1 so the session drives
+#                                   it over CDP (Playwright: chromium.connectOverCDP(url))
+#   x11vnc                          shares the screen on a UNIX SOCKET only (vnc.sock): no TCP
+#                                   port, so the box's wildcard proxy cannot reach it
+#   gate (websockify + noVNC)       serves the screen to a browser on one port, every request
+#                                   behind a session cookie
+#                                   (/usr/local/lib/chrome-for/chrome_for_gate.py)
 #
-# The viewer is at https://p<port>.dev.catalogshub.com/vnc.html — the box's wildcard proxy
-# publishes every local port, UNAUTHENTICATED, so the VNC password is the only gate. Keep
-# it; never start the viewer without one. A manager who opens that URL sees the live tab,
-# can click and type into it (shared desktop), and hands back by leaving it alone.
+# Access is by ONE-TIME LINK, not a password. The box's wildcard proxy publishes every local
+# port UNAUTHENTICATED, so the gate is the only thing between the internet and this desktop.
+# `chrome-for <s> link` prints https://p<port>.<your-domain>/auth?t=<token>: the first
+# open burns the token and sets an HttpOnly cookie good for 12h; opening the same link again
+# is refused. Send a fresh link per person. Only token HASHES are stored (gate.json). A
+# manager who opens the link sees the live tab, can click and type into it (shared desktop),
+# and hands back by leaving it alone. `revoke` ends every viewer at once.
 #
 # State: ~/.claude/chrome/<session>/ — profile/ (Chrome's user-data-dir: logins survive a
-# restart), info.json (display, cdp, vnc, viewer, password), *.pid, *.log.
+# restart), info.json (display, cdp, viewer base), gate.json, vnc.sock, *.pid, *.log.
 set -euo pipefail
 ROOT="$HOME/.claude/chrome"
-DOMAIN="${DEV_DOMAIN:-dev.catalogshub.com}"
+DOMAIN="${DEV_DOMAIN:-$(cat "$HOME/.claude/bc-hook-domain" 2>/dev/null || echo dev.example.com)}"
+GATE=/usr/local/lib/chrome-for/chrome_for_gate.py
 W=1600; H=1000
 
 die(){ echo "chrome-for: $*" >&2; exit 1; }
@@ -43,35 +52,35 @@ cmd_list(){
 
 cmd_status(){
   local d="$ROOT/$1"; [ -f "$d/info.json" ] || die "no Chrome for $1"
-  python3 - "$d" <<'EOF'
+  python3 - "$d" <<'PY'
 import json,sys,os
 d=sys.argv[1]; i=json.load(open(d+'/info.json'))
 def up(f):
     try: pid=int(open(d+'/'+f).read().strip()); os.kill(pid,0); return 'up'
     except Exception: return 'DOWN'
 print("session  ", i['session'])
-print("viewer   ", i['viewer'], " password:", i['password'])
+print("viewer   ", i['viewer'], " (open it with a one-time link: chrome-for %s link)" % i['session'])
 print("cdp      ", i['cdp'], " (Playwright: chromium.connectOverCDP)")
-print("display  ", i['display'], " vnc 127.0.0.1:%s" % i['vnc'])
-for f in ('xvfb','chrome','x11vnc','websockify'): print("%-9s %s" % (f, up(f+'.pid')))
-EOF
+print("display  ", i['display'], " vnc unix:%s/vnc.sock" % d.rstrip('/'))
+for f in ('xvfb','chrome','x11vnc','gate'): print("%-9s %s" % (f, up(f+'.pid')))
+PY
 }
 
 cmd_stop(){
   local d="$ROOT/$1"; [ -d "$d" ] || die "no Chrome for $1"
-  for f in websockify x11vnc chrome xvfb; do p=$(pidof_file "$d/$f.pid"); alive "$p" && kill "$p" 2>/dev/null || true; rm -f "$d/$f.pid"; done
-  sleep 1; echo "stopped Chrome for $1 (profile kept in $d/profile)"
+  # websockify is the pre-gate name; stopping it too lets an old setup upgrade in place.
+  for f in gate websockify x11vnc chrome xvfb; do p=$(pidof_file "$d/$f.pid"); alive "$p" && kill "$p" 2>/dev/null || true; rm -f "$d/$f.pid"; done
+  sleep 1; rm -f "$d/vnc.sock"; echo "stopped Chrome for $1 (profile kept in $d/profile)"
 }
 
 cmd_start(){
-  local s="$1" d="$ROOT/$1"; mkdir -p "$d/profile"
-  if alive "$(pidof_file "$d/chrome.pid")" && alive "$(pidof_file "$d/websockify.pid")"; then cmd_status "$s"; return; fi
+  local s="$1" d="$ROOT/$1"; mkdir -p "$d/profile"; chmod 700 "$d"
+  if alive "$(pidof_file "$d/chrome.pid")" && alive "$(pidof_file "$d/gate.pid")"; then cmd_status "$s"; return; fi
   cmd_stop "$s" >/dev/null 2>&1 || true
-  local n; n=$(slot "$s"); local disp=$((100+n)) cdp=$((6100+n)) vnc=$((6200+n)) web=$((6300+n))
-  for p in $cdp $vnc $web; do port_free "$p" || die "port $p is taken — pass a different session name or free it"; done
-  # one password per session, kept in the state dir (0600); 8 chars is VNC's limit
-  local pw; if [ -f "$d/password" ]; then pw=$(cat "$d/password"); else pw=$(head -c 64 /dev/urandom | tr -dc 'a-zA-Z0-9' | head -c 8); (umask 077; printf '%s' "$pw" >"$d/password"); fi
-  (umask 077; x11vnc -storepasswd "$pw" "$d/vncpass" >/dev/null 2>&1)
+  local n; n=$(slot "$s"); local disp=$((100+n)) cdp=$((6100+n)) web=$((6300+n))
+  for p in $cdp $web; do port_free "$p" || die "port $p is taken — pass a different session name or free it"; done
+  # The VNC password is retired — access is the gate's one-time links. Drop old secrets.
+  rm -f "$d/password" "$d/vncpass"
 
   Xvfb ":$disp" -screen 0 "${W}x${H}x24" -nolisten tcp >"$d/xvfb.log" 2>&1 & echo $! >"$d/xvfb.pid"
   for i in $(seq 1 30); do [ -e "/tmp/.X11-unix/X$disp" ] && break; sleep 0.2; done
@@ -85,23 +94,73 @@ cmd_start(){
   for i in $(seq 1 50); do curl -fs "http://127.0.0.1:$cdp/json/version" >/dev/null 2>&1 && break; sleep 0.2; done
   curl -fs "http://127.0.0.1:$cdp/json/version" >/dev/null 2>&1 || die "Chrome's debugging port never answered — $d/chrome.log"
 
-  x11vnc -display ":$disp" -rfbport "$vnc" -localhost -forever -shared -noxdamage -rfbauth "$d/vncpass" -bg -o "$d/x11vnc.log" >/dev/null 2>&1
-  sleep 0.5; pgrep -f "x11vnc -display :$disp " | head -1 >"$d/x11vnc.pid"
-  websockify --web /usr/share/novnc "127.0.0.1:$web" "127.0.0.1:$vnc" >"$d/websockify.log" 2>&1 & echo $! >"$d/websockify.pid"
-  sleep 0.5
+  # No TCP listener at all. -rfbport 0 alone is NOT enough: x11vnc still opens an IPv6
+  # listener on [::]:5900 (all interfaces) — libvncserver's own, which only -rfbportv6 -1
+  # turns off (-noipv6 does not; measured 2026-10-13). -localhost is belt and braces. -nopw is safe ONLY because the unix socket, in a 0700 directory, is reachable
+  # from this box alone. Never give this x11vnc a port. cmd_start checks this below.
+  x11vnc -display ":$disp" -rfbport 0 -rfbportv6 -1 -noipv6 -localhost -unixsock "$d/vnc.sock" \
+      -forever -shared -noxdamage -nopw -bg -o "$d/x11vnc.log" >/dev/null 2>&1
+  for i in $(seq 1 30); do [ -S "$d/vnc.sock" ] && break; sleep 0.2; done
+  [ -S "$d/vnc.sock" ] || die "x11vnc never opened $d/vnc.sock — $d/x11vnc.log"
+  pgrep -f "x11vnc -display :$disp " | head -1 >"$d/x11vnc.pid"
+  local xp; xp=$(cat "$d/x11vnc.pid")
+  if ss -ltnp 2>/dev/null | grep -q "pid=$xp,"; then
+    kill "$xp"; die "x11vnc opened a TCP port despite -rfbport 0 -noipv6 — refusing to run a password-less VNC on the network"
+  fi
+
+  python3 "$GATE" "$web" "$d/vnc.sock" /usr/share/novnc "$d/gate.json" >"$d/gate.log" 2>&1 & echo $! >"$d/gate.pid"
+  for i in $(seq 1 30); do curl -s -o /dev/null "http://127.0.0.1:$web/auth" && break; sleep 0.2; done
+  curl -s -o /dev/null "http://127.0.0.1:$web/auth" || die "the viewer gate never answered — $d/gate.log"
 
   local viewer="https://p${web}.${DOMAIN}/vnc.html?autoconnect=1&resize=scale"
-  python3 - "$d" "$s" "$disp" "$cdp" "$vnc" "$web" "$viewer" "$pw" <<'EOF'
+  python3 - "$d" "$s" "$disp" "$cdp" "$web" "$viewer" <<'PY'
 import json,sys,time
-d,s,disp,cdp,vnc,web,viewer,pw=sys.argv[1:]
-json.dump({"session":s,"display":":"+disp,"cdp":"http://127.0.0.1:%s"%cdp,"vnc":vnc,"web":web,"viewer":viewer,"password":pw,"startedAt":int(time.time())}, open(d+"/info.json","w"), indent=1)
-EOF
+d,s,disp,cdp,web,viewer=sys.argv[1:]
+json.dump({"session":s,"display":":"+disp,"cdp":"http://127.0.0.1:%s"%cdp,"web":web,"viewer":viewer,
+           "access":"one-time links: chrome-for %s link" % s,"startedAt":int(time.time())}, open(d+"/info.json","w"), indent=1)
+PY
   chmod 600 "$d/info.json"
   cmd_status "$s"
 }
 
+# Mint a one-time link. Only the token's hash is stored; the URL is printed once, here.
+cmd_link(){
+  local d="$ROOT/$1" ttl="${2:-86400}"; [ -f "$d/info.json" ] || die "no Chrome for $1"
+  alive "$(pidof_file "$d/gate.pid")" || die "the viewer gate is not running — run: chrome-for $1"
+  [[ "$ttl" =~ ^[0-9]+$ ]] || die "the expiry is in seconds, got: $ttl"
+  python3 - "$d" "$ttl" "$DOMAIN" <<'PY'
+import json,sys,time,secrets,hashlib
+sys.path.insert(0,'/usr/local/lib/chrome-for')
+from chrome_for_gate import Store
+d,ttl,dom=sys.argv[1],int(sys.argv[2]),sys.argv[3]
+web=json.load(open(d+'/info.json'))['web']
+t=secrets.token_urlsafe(24)
+with Store(d+'/gate.json') as st:
+    st.data['tokens'][hashlib.sha256(t.encode()).hexdigest()]={'exp':time.time()+ttl}
+print("https://p%s.%s/auth?t=%s" % (web, dom, t))
+print("works once; unused, it expires in %dh%02dm; the viewer it opens lasts 12h" % (ttl//3600, ttl%3600//60), file=sys.stderr)
+PY
+}
+
+cmd_revoke(){
+  local d="$ROOT/$1"; [ -d "$d" ] || die "no Chrome for $1"
+  python3 - "$d" <<'PY'
+import sys
+sys.path.insert(0,'/usr/local/lib/chrome-for')
+from chrome_for_gate import Store
+with Store(sys.argv[1]+'/gate.json') as st:
+    n=(len(st.data['tokens']),len(st.data['sessions'])); st.data['tokens']={}; st.data['sessions']={}
+print("revoked %d unused link(s) and %d viewer session(s)" % n)
+PY
+  # An open WebSocket outlives its cookie check — kill the per-connection children to cut it.
+  local p; p=$(pidof_file "$d/gate.pid"); alive "$p" && pkill -P "$p" 2>/dev/null || true
+}
+
 case "${1:-}" in
-  ""|-h|--help) sed -n '2,24p' "$0"; exit 0;;
+  ""|-h|--help) sed -n '2,31p' "$0"; exit 0;;
   list) cmd_list;;
-  *) s="$1"; case "${2:-start}" in start) cmd_start "$s";; stop) cmd_stop "$s";; status) cmd_status "$s";; *) die "unknown action $2";; esac;;
+  *) s="$1"; case "${2:-start}" in
+       start) cmd_start "$s";; stop) cmd_stop "$s";; status) cmd_status "$s";;
+       link) cmd_link "$s" "${3:-86400}";; revoke) cmd_revoke "$s";;
+       *) die "unknown action $2";; esac;;
 esac

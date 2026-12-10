@@ -14,6 +14,7 @@ explicitly tracked, so linking a personal account does not dump family chat into
   wa-threads sync [jid]           pull new messages into ~/.claude/wa-transcripts/<jid>.md
   wa-threads watch                deliver anything new into the bound session
   wa-threads reply <jid> "text"   send (our own sends are never read back to us)
+  wa-threads export               one folder per chat under ~/.claude/wa-chats (also run by watch)
 """
 import argparse, http.client, json, os, re, socket, subprocess, sys, time
 
@@ -21,6 +22,7 @@ HOME  = os.path.expanduser("~")
 REG   = os.path.join(HOME, ".claude", "wa-threads.json")
 STORE = os.path.join(HOME, ".claude", "wa-store")
 TRDIR = os.path.join(HOME, ".claude", "wa-transcripts")
+CHATS = os.path.join(HOME, ".claude", "wa-chats")
 SOCK  = os.environ.get("WA_SOCK", os.path.join(HOME, ".claude", "wa-bridge.sock"))
 TMUX  = "/usr/bin/tmux"
 DEFAULT_SESSION = os.environ.get("WA_SESSION", "whatsapp")
@@ -91,14 +93,44 @@ def tpath(jid): return os.path.join(TRDIR, safe(jid) + ".md")
 def spath(jid): return os.path.join(STORE, safe(jid) + ".ndjson")
 
 
-def rows(jid):
-    """Everything the bridge has written for this chat, oldest first."""
+# Mansoor's "Message yourself" chat. WhatsApp files it under his LID or his phone-number JID
+# depending on the device that sent it, so both stores are read as one chat. Everything in it
+# is fromMe, so the usual "our own messages are not news" rule cannot apply there: instead a
+# message is ours only if `wa-threads reply` recorded its id in SENT. (Mansoor, 2026-11-30:
+# "track the message yourself chat for instructions from me".)
+def _owner():
+    """Private owner identifiers live in ~/.claude/owner.json, never in this (public) repo."""
+    try: return json.load(open(os.path.join(HOME, ".claude", "owner.json")))
+    except Exception: return {}
+SELF_JIDS = tuple(os.environ.get("WA_SELF_JIDS", "").split(",")) if os.environ.get("WA_SELF_JIDS") \
+    else tuple(_owner().get("whatsapp_self_jids") or ())
+SENT = os.path.join(HOME, ".claude", "wa-sent-ids.txt")
+
+
+def sent_ids():
+    try: return set(l.strip() for l in open(SENT) if l.strip())
+    except Exception: return set()
+
+
+def _rows1(jid):
     p = spath(jid)
     if not os.path.exists(p): return []
     out = []
     for line in open(p, encoding="utf-8", errors="replace"):
         try: out.append(json.loads(line))
         except Exception: continue
+    return out
+
+
+def rows(jid):
+    """Everything the bridge has written for this chat, oldest first."""
+    if jid not in SELF_JIDS: return _rows1(jid)
+    seen, out = set(), []
+    for j in SELF_JIDS:
+        for r in _rows1(j):
+            if r.get("id") in seen: continue
+            seen.add(r.get("id")); out.append(r)
+    out.sort(key=lambda r: r.get("ts") or 0)
     return out
 
 
@@ -200,6 +232,47 @@ def cmd_link(a):
     print("not linked yet. The bridge is still running; re-run `wa-threads link` to try again.")
 
 
+def cmd_relink(a):
+    """Unlink this device and link again with a fresh QR — to receive the full history sync.
+
+    WhatsApp sends a chat's whole backlog only once, at pairing. The bridge does the unlink
+    itself (no pkill, no second bridge), then this prints the QR as it rotates. Run it with
+    the phone already on Settings -> Linked devices.
+    """
+    if not a.yes:
+        print("This unlinks the box from WhatsApp and prints a new QR to scan. Have your phone\n"
+              "open on Settings -> Linked devices first, then run:  wa-threads relink --yes")
+        return
+    r = api("/logout", {})
+    if not r.get("ok"): sys.exit("unlink failed: %s" % r.get("err"))
+    print("unlinked. Waiting for the new QR...")
+    time.sleep(4)
+    cmd_link(a)
+
+
+def cmd_pair(a):
+    """Link by phone number: WhatsApp prints a code here, you type it on the phone.
+
+    Pairing only works on an UNREGISTERED session, so relinking means clearing the old
+    credentials first — that drops the existing device link. Saved transcripts are untouched.
+    """
+    if api("/status").get("connected") and not a.relink:
+        print("already linked as %s — pass --relink to drop that link and pair again"
+              % api("/status").get("me")); return
+    if a.relink:
+        # The bridge unlinks itself. `pkill -f wa-bridge.js` + a stray `node` (the old way)
+        # left several bridges fighting over one login and killed the caller's own shell.
+        r = api("/logout", {})
+        if not r.get("ok"): sys.exit("unlink failed: %s" % r.get("err"))
+        time.sleep(6)
+    r = api("/pair", {"number": a.number})
+    if not r.get("ok"): sys.exit("pairing failed: %s" % r.get("err"))
+    print("On your phone: WhatsApp -> Settings -> Linked devices -> Link a device ->")
+    print("'Link with phone number instead', then enter this code:\n")
+    print("    %s\n" % r.get("code"))
+    print("(valid a few minutes; run `wa-threads status` once entered)")
+
+
 def cmd_chats(a):
     """Your actual WhatsApp chat list, newest first — what you pick from to track."""
     chats = api("/groups" if a.groups else "/chats?groups=1")
@@ -260,6 +333,96 @@ def cmd_sync(a):
     save(reg)
 
 
+def cmd_export(a, quiet=False):
+    """One folder per chat — ~/.claude/wa-chats/<name>__<jid>/ — so a session can load the
+    context of any conversation without the bridge.
+
+      chat.md     readable transcript, oldest first, a heading per day
+      meta.json   jid, name, message count, first/last date
+
+    Rebuilt from wa-store only when the store has changed since the last export. Names come
+    from the bridge's chat list, which exists only in its memory, so they are also kept in
+    wa-chats/names.json to survive a bridge restart.
+    """
+    import datetime as dt
+    os.makedirs(CHATS, exist_ok=True); os.chmod(CHATS, 0o700)
+    npath = os.path.join(CHATS, "names.json")
+    try: names = json.load(open(npath))
+    except Exception: names = {}
+    try:
+        for c in api("/chats", timeout=30) or []:
+            n = c.get("name") or ""
+            # "+1∙∙∙∙∙∙∙∙00" is WhatsApp masking a number, not a name — the jid says more
+            if n and n != c["jid"].split("@")[0] and "∙" not in n: names[c["jid"]] = n
+    except SystemExit: pass                      # bridge down: export with the names we have
+    for jid, r in load()["chats"].items():
+        if r.get("name"): names.setdefault(jid, r["name"])
+    names = {j: n for j, n in names.items() if "∙" not in n}
+    with open(npath + ".tmp", "w") as f: json.dump(names, f, indent=1)
+    os.replace(npath + ".tmp", npath); os.chmod(npath, 0o600)
+    # Address-book names vs self-chosen push names (the bridge keeps them apart). A sender
+    # who is not a saved contact is shown "~Name", the way WhatsApp itself marks them.
+    try: book = json.load(open(os.path.join(STORE, "contacts.json")))
+    except Exception: book = {}
+    saved, lidmap = book.get("saved", {}), book.get("lid", {})
+    saved = {j: n for j, n in saved.items() if "∙" not in n}   # masked numbers are not names
+    def contact(j): return saved.get(j) or saved.get(lidmap.get(j, ""))
+    for j, n in saved.items(): names[j] = n
+    existing = {d.rsplit("__", 1)[-1]: d for d in os.listdir(CHATS) if "__" in d}
+    done = 0
+    for fn in sorted(os.listdir(STORE)):
+        if not fn.endswith(".ndjson") or fn.endswith(".senders.ndjson"): continue
+        jid = fn[:-len(".ndjson")]
+        sf = os.path.join(STORE, safe(jid) + ".senders.ndjson")
+        name = names.get(jid) or ""
+        slug = re.sub(r"[^A-Za-z0-9]+", "-", name).strip("-")[:50] or jid.split("@")[0]
+        d = os.path.join(CHATS, "%s__%s" % (slug, safe(jid)))
+        old = existing.get(safe(jid))
+        if old and os.path.join(CHATS, old) != d: os.rename(os.path.join(CHATS, old), d)  # renamed chat
+        md = os.path.join(d, "chat.md")
+        newest = max(os.path.getmtime(os.path.join(STORE, fn)),
+                     os.path.getmtime(sf) if os.path.exists(sf) else 0)
+        if os.path.exists(md) and os.path.getmtime(md) >= newest and not a.force: continue
+        rs = sorted(rows(jid), key=lambda r: r.get("ts", 0))
+        # senders recovered after the fact (see wa-bridge record()): id -> participant
+        late = {}
+        if os.path.exists(sf):
+            for l in open(sf, encoding="utf-8", errors="replace"):
+                try: x = json.loads(l); late[x["id"]] = x
+                except Exception: pass
+        def who_of(r):
+            if r.get("fromMe"): return "me"
+            p = r.get("participant") or late.get(r.get("id"), {}).get("participant") or ""
+            if not p and not jid.endswith("@g.us"): p = jid
+            if p and contact(p): return contact(p)
+            f = r.get("from") or ""
+            if not (f and f != jid.split("@")[0] and not f.isdigit()):
+                f = late.get(r.get("id"), {}).get("from") or ""
+            if f and not f.isdigit(): return "~" + f
+            return (lidmap.get(p) or p).split("@")[0] or "?"
+        if not rs: continue
+        os.makedirs(d, exist_ok=True); os.chmod(d, 0o700)
+        day = None
+        out = ["# %s\n\n`%s` · %d messages · %s → %s\n" % (
+            name or jid, jid, len(rs),
+            dt.datetime.fromtimestamp(rs[0]["ts"], dt.timezone.utc).date(),
+            dt.datetime.fromtimestamp(rs[-1]["ts"], dt.timezone.utc).date())]
+        for r in rs:
+            t = dt.datetime.fromtimestamp(r.get("ts", 0), dt.timezone.utc)
+            if t.date() != day:
+                day = t.date(); out.append("\n## %s\n" % day)
+            who = who_of(r)
+            out.append("**%s** %s: %s" % (t.strftime("%H:%M"), who, r.get("text", "")))
+        for path, body in ((md, "\n".join(out) + "\n"),
+                           (os.path.join(d, "meta.json"), json.dumps({
+                               "jid": jid, "name": name, "messages": len(rs),
+                               "first": rs[0]["ts"], "last": rs[-1]["ts"]}, indent=1))):
+            with open(path + ".tmp", "w") as f: f.write(body)
+            os.replace(path + ".tmp", path); os.chmod(path, 0o600)
+        done += 1
+    if not quiet: print("exported %d chat(s) to %s" % (done, CHATS))
+
+
 def cmd_watch(a):
     reg = load()
     by_sess = {}
@@ -267,9 +430,14 @@ def cmd_watch(a):
         p, first, n = sync_one(reg, jid)
         if not n: continue
         # Our own outbound messages come back through the socket; they are not news.
-        if not any(not x.get("fromMe") for x in rows(jid)[-n:]): continue
+        if jid in SELF_JIDS:
+            mine = sent_ids()
+            if not any(x.get("id") not in mine for x in rows(jid)[-n:]): continue
+        elif not any(not x.get("fromMe") for x in rows(jid)[-n:]): continue
         by_sess.setdefault(r.get("session"), []).append((jid, r, p, first, n))
     save(reg)
+    try: cmd_export(argparse.Namespace(force=False), quiet=True)
+    except Exception as e: print("export failed: %s" % e)
     for sess, items in by_sess.items():
         if not sess or not tmux_has(sess):
             print("-- %s: session missing — holding" % sess); continue
@@ -303,6 +471,8 @@ def cmd_reply(a):
     a.jid = norm_jid(a.jid)
     r = api("/send", {"chat": a.jid, "text": a.text})
     if not r.get("ok"): sys.exit("send failed: %s" % r.get("err"))
+    if r.get("id"):
+        with open(SENT, "a") as f: f.write(r["id"] + "\n")
     print("sent to %s (id %s)" % (a.jid, r.get("id")))
 
 
@@ -311,6 +481,13 @@ p = argparse.ArgumentParser(prog="wa-threads", description=__doc__,
 sub = p.add_subparsers(dest="cmd", required=True)
 sp = sub.add_parser("status"); sp.set_defaults(fn=cmd_status)
 sp = sub.add_parser("link"); sp.add_argument("--wait", type=int, default=40); sp.set_defaults(fn=cmd_link)
+sp = sub.add_parser("export"); sp.add_argument("--force", action="store_true")
+sp.set_defaults(fn=cmd_export)
+sp = sub.add_parser("relink"); sp.add_argument("--yes", action="store_true")
+sp.add_argument("--wait", type=int, default=60); sp.set_defaults(fn=cmd_relink)
+sp = sub.add_parser("pair"); sp.add_argument("number")
+sp.add_argument("--relink", action="store_true", help="drop the current link and pair afresh")
+sp.set_defaults(fn=cmd_pair)
 sp = sub.add_parser("chats"); sp.add_argument("--all", action="store_true")
 sp.add_argument("--groups", action="store_true", help="groups only")
 sp.add_argument("-n", "--limit", type=int, default=40); sp.set_defaults(fn=cmd_chats)
