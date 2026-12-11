@@ -549,7 +549,8 @@ HOLD_NAG_HOURS = float(os.environ.get("BC_HOLD_NAG_HOURS", "2"))
 
 BRIDGE_PREFIXES = ("Basecamp \u2014", "From _dashboard", "Client-doc gap", "Task from Mansoor (via _dashboard)",
                    "STOP, from _dashboard", "Standing order from Mansoor via _dashboard", "Doc maintenance",
-                   "RULE from Mansoor", "Correction from _dashboard", "URGENT context from _dashboard")
+                   "RULE from Mansoor", "Correction from _dashboard", "URGENT context from _dashboard",
+                   "Reminder (open-item")   # open-item's due reminder is the box, not a person
 
 
 def person_driving(name, hours=6.0):

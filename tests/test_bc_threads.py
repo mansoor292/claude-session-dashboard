@@ -623,5 +623,40 @@ class TranscriptOpeningTests(unittest.TestCase):
         self.assertIn("(document)\n\nspec", open(path).read())
 
 
+class PersonDrivingTests(unittest.TestCase):
+    """Only a person's own words make a session person-driven. The box's open-item reminder
+    counted as one: emailers-for sat 7.5 h on an expired Supabase confirm (2026-12-10) because
+    the sweep took a 'Reminder (open-item ...)' line for Mansoor and never declined."""
+
+    def setUp(self):
+        self.m = load_module(tempfile.mkdtemp())
+        self.home = tempfile.mkdtemp(); self.old_home = os.environ.get("HOME")
+        os.environ["HOME"] = self.home
+        cfg = os.path.join(self.home, ".claude"); os.makedirs(os.path.join(cfg, "sessions"))
+        cwd = "/home/x/Code/repo"
+        json.dump({"tmux": "s:0", "sessionId": "sid", "pid": os.getpid(), "cwd": cwd},
+                  open(os.path.join(cfg, "sessions", "1.json"), "w"))
+        proj = os.path.join(cfg, "projects", cwd.replace("/", "-")); os.makedirs(proj)
+        self.tx = os.path.join(proj, "sid.jsonl")
+
+    def tearDown(self):
+        if self.old_home is None: os.environ.pop("HOME", None)
+        else: os.environ["HOME"] = self.old_home
+
+    def said(self, text):
+        ts = self.m.time.strftime("%Y-%m-%dT%H:%M:%S.000Z", self.m.time.gmtime())
+        with open(self.tx, "a") as f:
+            f.write(json.dumps({"type": "user", "timestamp": ts, "message": {"role": "user", "content": text}}) + "\n")
+
+    def test_open_item_reminder_is_not_a_person(self):
+        self.said("Reminder (open-item oi-44, due 2026-12-09 15:00 UTC; you set it): Confirm the send. Do it now, "
+                  "then `open-item done oi-44 \"<what was delivered>\"` or `open-item park oi-44 \"<why>\"`.")
+        self.assertIsNone(self.m.person_driving("s"))
+
+    def test_a_person_still_counts(self):
+        self.said("drop the scratch schema when you are done")
+        self.assertIsNotNone(self.m.person_driving("s"))
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=1)
