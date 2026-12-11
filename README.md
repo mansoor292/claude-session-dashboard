@@ -336,11 +336,16 @@ Three levels, so the owner is asked only what is genuinely theirs:
     upstream are not counted);
   - sessions on an old Claude Code; briefs behind their transcript; threads never distilled;
   - open asks by age; direct asks open over 3 days; audit drift;
-  - client documents missing or uncommitted, and the latest gaps.
+  - client documents missing or uncommitted, and the latest gaps;
+  - outbound mail: yesterday's send count from the mail provider's stats (SendGrid here)
+    against a usual day, flagged LOW below half. A scheduled bulk send that silently stops is
+    caught without database access; `send_watch_owner` in `~/.claude/owner.json` names the
+    session to ask. Swap `sendgrid_stats()` for your provider's daily-volume call.
   The script only gathers and points. The head session nudges owners, runs the epoch sync,
   takes delegate decisions and puts the owner's decisions to them.
 - **The sitting check** (every 15 minutes) delivers due `open-item` reminders and tells the
-  head session when the list of mentions sitting over 30 minutes changes.
+  head session when the list of mentions sitting over 30 minutes changes. After 17:00 UTC it
+  also checks today's outbound volume once and tells the head session if it is LOW.
 - **`bc-threads orphancheck`** (hourly) reminds the head session of anything unrouted for
   over 4 hours and of one-thread-rule drift.
 

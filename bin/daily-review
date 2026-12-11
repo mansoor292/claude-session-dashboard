@@ -178,6 +178,60 @@ def mark_no_reply(args):
     print("no reply needed: comment %s" % args[0])
 
 
+# Outbound mail volume, read from SendGrid's daily stats. A daily bulk send (13,000 a day) sent
+# nothing on 9 Dec 2026 because of a broken enqueue; the database logged it, nothing read
+# the log, and it sat two days. The box has no DB credentials, but SendGrid's own numbers
+# show the drop (281 sent against ~13,300 a day), so the review reads those. Who owns the
+# scheduled send is private config: owner.json "send_watch_owner".
+SEND_DROP = 0.5        # flag a day below half the usual (median of the real-send days)
+SEND_FLOOR = 2000      # a "real send" day; needs two of them in the week before to judge
+
+
+def _env_key(name):
+    v = os.environ.get(name)
+    if v: return v
+    try:
+        for l in open(os.path.join(HOME, ".claude/secrets/.env")):
+            l = l.strip()
+            if l.startswith("export "): l = l[7:]
+            if l.startswith(name + "="): return l.split("=", 1)[1].strip().strip('"').strip("'")
+    except OSError: pass
+    return ""
+
+
+def sendgrid_stats(start, end):
+    """{date: requests} for start..end inclusive, or a string saying why not (never the key)."""
+    import urllib.request, urllib.error
+    key = _env_key("SENDGRID_API_KEY")
+    if not key: return "SENDGRID_API_KEY not set"
+    req = urllib.request.Request("https://api.sendgrid.com/v3/stats?aggregated_by=day&start_date=%s&end_date=%s"
+                                 % (start, end), headers={"Authorization": "Bearer " + key})
+    try:
+        rows = json.load(urllib.request.urlopen(req, timeout=30))
+    except urllib.error.HTTPError as e:
+        return "SendGrid stats HTTP %d" % e.code
+    except Exception as e:
+        return "SendGrid stats unreachable (%s)" % type(e).__name__
+    return {r["date"]: sum(s["metrics"].get("requests", 0) for s in r.get("stats", [])) for r in rows}
+
+
+def send_check(day):
+    """(low?, line) for `day` (a date) against the 7 days before it."""
+    start = day - datetime.timedelta(days=7)
+    got = sendgrid_stats(start.isoformat(), day.isoformat())
+    if isinstance(got, str): return False, "- could not check: " + got
+    # The baseline is the days that carried a real send. A plain 7-day median missed the
+    # very outage this was written for: the drip had run full-size only twice before 9 Dec.
+    big = sorted(v for v in (got.get((start + datetime.timedelta(days=i)).isoformat(), 0) for i in range(7)) if v >= SEND_FLOOR)
+    median, n = (big[len(big) // 2] if big else 0), got.get(day.isoformat(), 0)
+    if len(big) >= 2 and n < median * SEND_DROP:
+        try: who = json.load(open(os.path.join(HOME, ".claude/owner.json"))).get("send_watch_owner") or "its owner"
+        except Exception: who = "its owner"
+        return True, ("- **LOW: %s sent %s emails against a usual day of %s.** A scheduled send may not have run: "
+                      "ask %s to check it today." % (day.isoformat(), format(n, ","), format(median, ","), who))
+    return False, "- %s: %s sent (usual day %s)" % (day.isoformat(), format(n, ","), format(median, ","))
+
+
 def main():
     if "-h" in sys.argv or "--help" in sys.argv: print(__doc__); return   # 2026-12-03: --help ran a full review
     os.makedirs(OUT, exist_ok=True)
@@ -193,6 +247,11 @@ def main():
             tell("Sitting > 30m (daily-review --hourly): %d mention(s) with no reply from us — %s. Check the owner's pane; "
                  "nudge it, or put the decision to Mansoor with the question UI and your own suggestion."
                  % (len(rows), " ; ".join(l[2:] for l in fmt_unanswered(rows))))
+        today = datetime.datetime.utcnow().date()
+        if time.gmtime().tm_hour >= 17 and state.get("send_checked") != today.isoformat():
+            low, line = send_check(today)
+            if low: tell("Outbound mail looks stopped today (daily-review --hourly): " + line[2:].replace("**", ""))
+            if not line.startswith("- could not"): state["send_checked"] = today.isoformat()
         state["hourly"] = sig; json.dump(state, open(STATE, "w"))
         print("%d sitting" % len(rows)); return
     sess = live_sessions()
@@ -215,6 +274,8 @@ def main():
           "", "## Client documents missing or not committed (the owner commits it; MISSING = new sessions start blind)"]
     R += client_docs() or ["- all committed"]
     R += ["", "## Client-doc gaps (last 5)", "```", "\n".join(sh(["bc-threads", "gaps"]).splitlines()[-5:]), "```"]
+    R += ["", "## Outbound mail — yesterday against the week (SendGrid)",
+          send_check(datetime.datetime.utcnow().date() - datetime.timedelta(days=1))[1]]
     text = "\n".join(R) + "\n"
     if "--print" in sys.argv: print(text); return
     path = os.path.join(OUT, time.strftime("%Y-%m-%d") + ".md")
