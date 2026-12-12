@@ -658,5 +658,30 @@ class PersonDrivingTests(unittest.TestCase):
         self.assertIsNotNone(self.m.person_driving("s"))
 
 
+class PlacesLabelTests(unittest.TestCase):
+    """`places` said GONE for a sleeping owner, and the daily review repeated it (2026-12-12):
+    a session that wakes on the next mention read as an orphaned thread."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(); self.m = load_module(self.tmp)
+        m = self.m
+        m.load = lambda: {"places": {"1": {"session": "napper", "kind": "Message", "project": "9", "title": "T"},
+                                     "2": {"session": "jailed", "kind": "Message", "project": "9", "title": "U"},
+                                     "3": {"session": "nobody", "kind": "Message", "project": "9", "title": "V"}},
+                          "hooks": {}}
+        m.sessions = lambda: {}
+        m.claude_names = lambda: ({}, {})
+        json.dump({"napper": {"why": "idle 3.0d"}, "jailed": {"quarantine": True}}, open(m.SLEEPING, "w"))
+
+    def run_places(self):
+        import io, contextlib
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf): self.m.cmd_places(argparse.Namespace())
+        return {l.split()[0]: re.search(r"\[([^\]]*)\]", l).group(1) for l in buf.getvalue().splitlines()}
+
+    def test_asleep_quarantined_and_gone_are_told_apart(self):
+        self.assertEqual(self.run_places(), {"1": "ASLEEP", "2": "QUARANTINED", "3": "GONE"})
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=1)

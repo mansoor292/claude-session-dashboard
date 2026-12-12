@@ -1342,7 +1342,10 @@ def cmd_places(a):
     _, to_name = claude_names()
     for pid, rec in sorted(reg["places"].items(), key=lambda kv: (kv[1].get("project") or "", kv[0])):
         s = live.get(rec.get("session") or "", {})
-        state = ("alive/" + (s.get("status") or "?")) if s.get("alive") else "GONE"
+        n = rec.get("session") or ""
+        # a sleeping owner wakes on the next mention; only a session with no resume record is gone
+        state = ("alive/" + (s.get("status") or "?")) if s.get("alive") else \
+                "QUARANTINED" if quarantined(n) else "ASLEEP" if asleep(n) else "GONE"
         hook = (reg["hooks"].get(rec.get("project") or "") or {}).get("hook_id") or "none"
         print("%-13s %-16s %-32s -> %-34s [%s]  proj=%-10s hook=%s"
               % (pid, (rec.get("kind") or "?")[:16], (rec.get("title") or "")[:32],
