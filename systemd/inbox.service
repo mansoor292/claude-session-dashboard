@@ -1,0 +1,14 @@
+[Unit]
+Description=Inbox endpoint: the owner's phone drops images and a note for _dashboard to route
+After=network.target
+
+[Service]
+User=ubuntu
+Environment=HOME=/home/ubuntu
+Environment=PATH=/home/ubuntu/.local/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=/usr/bin/python3 /home/ubuntu/session-dashboard/bin/inbox-server
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

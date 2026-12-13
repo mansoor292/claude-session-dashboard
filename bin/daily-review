@@ -270,6 +270,8 @@ def main():
          (["- %dd, %d ask(s) — %s" % a for a in asks] or ["- none"])
     R += ["", "## Direct asks still open after 3 days (`open-item`; ask the owner: done, parked, or still going?)",
           "```", sh(["open-item", "list", "--older", "3"]).strip() or "none", "```"]
+    R += ["", "## Inbox drops from the phone not yet routed (`dispatch --inbox`; route each with `dispatch`)",
+          "```", sh([os.path.join(os.path.dirname(os.path.abspath(__file__)), "dispatch"), "--inbox"]).strip() or "none", "```"]
     R += ["", "## Audit", "```", sh(["bc-threads", "audit"]).strip(), "```",
           "", "## Client documents missing or not committed (the owner commits it; MISSING = new sessions start blind)"]
     R += client_docs() or ["- all committed"]

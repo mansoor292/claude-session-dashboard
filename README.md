@@ -177,6 +177,15 @@ keeps it running on its own tmux socket).
 - **It runs the daily review** and hears about anything sitting unanswered.
 - **Other tools report to it**: `decision-log`, the sitting check, unrouted mentions, MCP
   dialogs, login recovery.
+- **The owner's phone drops work on it** (`inbox-server`, a token-gated upload endpoint): a
+  screenshot or photo plus a note is filed under `~/.claude/inbox/<id>/` and one line is typed
+  into `_dashboard`. It reads the images, decides where the work belongs and hands it on with
+  `dispatch`: `dispatch <session> "<brief>" --from <id>` for an existing session (woken if
+  asleep), `dispatch --new <name> <brief-file> --from <id>` for a new one (`session-split`,
+  images listed in the brief), `dispatch --close <id> "<why>"` when it answered the drop
+  itself. Every dispatch is recorded as an `open-item`, and drops not yet routed are listed in
+  the daily review. The endpoint never routes by itself, and a drop is treated like the
+  owner's direct message: it can ask for work and drafts, never authorise an email send.
 
 ### Routing: places, mentions, one thread per session
 
@@ -518,7 +527,7 @@ Configure via environment (see `.env.example`); at minimum `DEV_DOMAIN=dev.examp
 
 ```bash
 cd ~/session-dashboard
-sudo install -m 755 bin/{bc-threads,bc-hook,catalog-qa-gate,chrome-for,claude-grid,claude-ls,claude-sessions-init,decision-log,email-allow,email-send-gate,fork-tmux,login-watch,open-item,session-sleep,session-split,tmux-web,wa-threads} /usr/local/bin/
+sudo install -m 755 bin/{bc-threads,bc-hook,catalog-qa-gate,chrome-for,claude-grid,claude-ls,claude-sessions-init,decision-log,email-allow,email-send-gate,fork-tmux,login-watch,open-item,dispatch,session-sleep,session-split,tmux-web,wa-threads} /usr/local/bin/
 sudo ln -sf /usr/local/bin/session-sleep /usr/local/bin/session-wake
 cp bin/relaunch.sh bin/manifest-sync.py ~/ && chmod +x ~/relaunch.sh ~/manifest-sync.py
 mkdir -p ~/.claude/wa-bridge && cp bin/wa-bridge.js ~/.claude/wa-bridge/
@@ -539,6 +548,9 @@ sudo systemctl enable --now session-dashboard ttyd claude-restore.service claude
 # tracker bridge
 sudo systemctl enable --now bc-hook bc-watch.timer bc-authcheck.timer bc-orphancheck.timer \
   daily-review.timer sitting-check.timer
+# phone inbox for _dashboard: create the token first (0600), then share pNNNN only with it
+install -d -m 700 ~/.config/inbox && (umask 077; python3 -c 'import secrets;print(secrets.token_urlsafe(24))' > ~/.config/inbox/token)
+sudo systemctl enable --now inbox
 # chat bridge
 sudo systemctl enable --now wa-bridge wa-watch.timer
 ```
@@ -612,6 +624,7 @@ All under `~/.claude/` and none of it in this repo.
 | `wa-threads.json`, `wa-store/` | chat bridge tracking and message store (0700) |
 | `sleeping.json`, `no-sleep.json` | sleeping sessions (resume records) and keep-awake marks |
 | `open-items.json` | direct asks |
+| `inbox/<id>/` | drops from the phone endpoint: images, `note.txt`, `meta.json`, `routed.json` once handed on (0700) |
 | `decisions.jsonl` | delegated decisions |
 | `rulings.md` | standing rulings: what sessions and the head session may decide |
 | `daily-review/<date>.md` | the daily report |
@@ -635,7 +648,9 @@ All under `~/.claude/` and none of it in this repo.
 - **The control hosts sit behind basic auth and TLS**; the dashboard binds to `127.0.0.1`.
   Anyone past auth has a terminal on your sessions.
 - **`pNNNN` hosts are public.** That is why the chat bridge listens on a Unix socket and the
-  webhook receiver never trusts its body.
+  webhook receiver never trusts its body. The phone inbox (`inbox-server`, port 8791) is
+  gated by a token in `~/.config/inbox/token` (0600, constant-time compare, a 1 s penalty per
+  wrong try); rotate it by rewriting the file, no restart needed.
 - **Sessions run with `--dangerously-skip-permissions`**, so the guards that matter are
   hooks (email), wrapper refusals (`bc-threads`), the quarantine, and the bridge code itself.
 - **Automatic package updates are off** (`apt/20auto-upgrades`, `apt-daily` timers masked):
@@ -652,6 +667,7 @@ python3 tests/test_bc_threads.py                              # 48 sweep/routing
 python3 tests/test_bc_threads_registry.py bin/bc-threads      # registry safety, merges, transcripts
 python3 tests/test_login_watch.py                             # login alerts
 python3 tests/test_open_item.py                               # direct asks
+python3 tests/test_inbox.py                                   # phone inbox endpoint and dispatch
 ```
 
 Changes to the bridge are expected to come with a test that fails before the change and passes
@@ -667,6 +683,7 @@ bin/bc-threads, bin/bc-hook    tracker bridge (Basecamp) and its webhook doorbel
 bin/wa-bridge.js, wa-threads   chat bridge (WhatsApp): connection on a Unix socket, routing CLI
 bin/session-sleep, session-split, fork-tmux     session lifecycle
 bin/open-item, decision-log, daily-review       accounting: direct asks, decisions, daily report
+bin/inbox-server, dispatch                      phone drops to _dashboard, and handing work on
 bin/login-watch                Claude login expiry and outage alerts
 bin/email-send-gate, email-allow                the email send gate (PreToolUse hook) and its switch
 bin/catalog-qa-gate            example release gate (catalog link and cover checker)
