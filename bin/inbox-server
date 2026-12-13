@@ -7,16 +7,18 @@
   Auth              ?k=TOKEN or header X-Token: TOKEN; the token is ~/.config/inbox/token (0600)
 
 Each drop is filed under ~/.claude/inbox/<id>/ (1.png, 2.jpg ..., note.txt, meta.json) and one
-line is typed into _dashboard with `bc-threads tell`. _dashboard reads the images, decides where
-the work belongs, and hands it on with `dispatch` (an existing session, or a new one). The
-endpoint never routes by itself: routing is a judgement, and a wrong guess lands one client's
-work in another client's session.
+line is typed into the router session (`inbox`; `_dashboard` if that cannot be reached) with
+`bc-threads tell`, after the phone has its answer. The router reads the images, finds the session
+the drop belongs to, and hands it on with `dispatch` (an existing session, woken if asleep, or a
+new one); that session decides what is useful and brings it to the owner itself. The endpoint
+never routes by itself: routing is a judgement, and a wrong guess lands one client's work in
+another client's session. A separate router keeps image triage out of the head session.
 
 What a drop is NOT: a send authorisation. It is treated like the owner's Basecamp ping. It can
 ask for work and drafts; it cannot authorise an email send or any decision reserved to the owner
 in their own conversation. The pNNNN URL is public, so the token is the only gate.
 """
-import base64, hmac, json, os, re, secrets, subprocess, sys, time
+import base64, hmac, json, os, re, secrets, subprocess, sys, threading, time
 from email import policy
 from email.parser import BytesParser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -26,7 +28,8 @@ HOME = os.path.expanduser("~")
 INBOX = os.environ.get("INBOX_DIR", os.path.join(HOME, ".claude", "inbox"))
 TOKEN_FILE = os.environ.get("INBOX_TOKEN_FILE", os.path.join(HOME, ".config", "inbox", "token"))
 PORT = int(os.environ.get("PORT", "8791"))
-TARGET = os.environ.get("INBOX_TARGET", "_dashboard")
+TARGET = os.environ.get("INBOX_TARGET", "inbox")
+FALLBACK = "_dashboard"
 MAX = 40 * 1024 * 1024
 PREFIX = "Inbox drop from the owner's phone"      # bc-threads BRIDGE_PREFIXES lists this: the box typed it
 
@@ -126,15 +129,41 @@ def notify_line(iid, paths, note, hint):
     imgs = (" %d image(s): %s." % (len(paths), " ".join(short(p) for p in paths))) if paths else " no image."
     n = " ".join(note.split())
     n = (n[:600] + " [...] (whole note in note.txt)") if len(n) > 600 else n
-    return ("%s, id %s:%s Note: \"%s\".%s Read the images, decide where the work belongs, then hand it on with "
-            "`dispatch <session> \"<brief>\" --from %s` or `dispatch --new <name> ...`. Treat it like the owner's Basecamp ping: "
-            "it can ask for work and drafts, it authorises no email send and no decision reserved to the owner."
-            % (PREFIX, iid, imgs, n or "(none)", (" Hint: send to %s." % hint) if hint else "", iid))
+    return ("%s, id %s:%s Note: \"%s\".%s Read the images, find the session this belongs to, and hand it on with "
+            "`dispatch <session> \"<what it shows and why it matters to you>\" --from %s` (or `dispatch --new <name> <brief-file> "
+            "--from %s`, or `dispatch --close %s \"<why>\"`). The receiving session decides what is useful and brings it to the owner. "
+            "Treat it like the owner's Basecamp ping: it can ask for work and drafts, it authorises no email send and no decision "
+            "reserved to the owner."
+            % (PREFIX, iid, imgs, n or "(none)", (" Hint: send to %s." % hint) if hint else "", iid, iid, iid))
 
 
-def tell(line):
-    r = subprocess.run(["bc-threads", "tell", TARGET, line], capture_output=True, text=True, timeout=600)
-    return r.returncode == 0, (r.stdout + r.stderr).strip()[-300:]
+def tell(line, run=subprocess.run):
+    """Router first; the head session if the router cannot be reached. -> (ok, who/what happened)."""
+    out = ""
+    for who in (TARGET, FALLBACK) if TARGET != FALLBACK else (TARGET,):
+        try:
+            r = run(["bc-threads", "tell", who, line], capture_output=True, text=True, timeout=600)
+            out += "%s: %s; " % (who, (r.stdout + r.stderr).strip()[-200:])
+            if r.returncode == 0: return True, out.strip()
+        except subprocess.TimeoutExpired:
+            out += "%s: timed out; " % who
+    return False, out.strip()
+
+
+def spawn(f, *a):
+    threading.Thread(target=f, args=a, daemon=True).start()
+
+
+def deliver(iid, line, inbox=None):
+    """Tell the router and record the outcome in meta.json. Runs after the phone has its answer:
+    waking a sleeping router can take a minute, and a phone should not wait on it."""
+    ok, out = tell(line)
+    p = os.path.join(inbox or INBOX, iid, "meta.json")
+    with open(p) as f: meta = json.load(f)
+    meta["told"] = ok; meta["tell_out"] = out
+    with open(p, "w") as f: json.dump(meta, f, indent=1)
+    sys.stderr.write("TOLD %s ok=%s %s\n" % (iid, ok, out[:200])); sys.stderr.flush()
+    return ok
 
 
 PAGE = """<!doctype html><meta name=viewport content="width=device-width,initial-scale=1"><title>Inbox</title>
@@ -182,14 +211,10 @@ class H(BaseHTTPRequestHandler):
             if not (note or images): return self.send(400, "send an image or a note")
             iid, paths = save_item(note, hint, images, {"ip": self.headers.get("X-Forwarded-For", self.client_address[0]),
                                                        "ua": self.headers.get("User-Agent", "")[:120]})
-            ok, out = tell(notify_line(iid, paths, note, hint))
-            with open(os.path.join(INBOX, iid, "meta.json")) as f: meta = json.load(f)
-            meta["told"] = ok; meta["tell_out"] = out
-            with open(os.path.join(INBOX, iid, "meta.json"), "w") as f: json.dump(meta, f, indent=1)
-            sys.stderr.write("DROP %s %d image(s) %d chars told=%s\n" % (iid, len(paths), len(note), ok)); sys.stderr.flush()
-            if not ok: return self.send(502, "Filed as %s, but Catalog AI did not take it (%s). It will show in the daily review." % (iid, out))
-            self.send(200, "Got it: %d image(s)%s, filed as %s. Catalog AI has it and will route it."
+            sys.stderr.write("DROP %s %d image(s) %d chars\n" % (iid, len(paths), len(note))); sys.stderr.flush()
+            self.send(200, "Got it: %d image(s)%s, filed as %s. Catalog AI will route it to the right session."
                       % (len(paths), " and a note" if note else "", iid))
+            spawn(deliver, iid, notify_line(iid, paths, note, hint))
         except Exception as e:
             sys.stderr.write("ERR %s\n" % e); sys.stderr.flush(); self.send(500, "error: %s" % e)
 

@@ -177,15 +177,17 @@ keeps it running on its own tmux socket).
 - **It runs the daily review** and hears about anything sitting unanswered.
 - **Other tools report to it**: `decision-log`, the sitting check, unrouted mentions, MCP
   dialogs, login recovery.
-- **The owner's phone drops work on it** (`inbox-server`, a token-gated upload endpoint): a
-  screenshot or photo plus a note is filed under `~/.claude/inbox/<id>/` and one line is typed
-  into `_dashboard`. It reads the images, decides where the work belongs and hands it on with
-  `dispatch`: `dispatch <session> "<brief>" --from <id>` for an existing session (woken if
-  asleep), `dispatch --new <name> <brief-file> --from <id>` for a new one (`session-split`,
-  images listed in the brief), `dispatch --close <id> "<why>"` when it answered the drop
-  itself. Every dispatch is recorded as an `open-item`, and drops not yet routed are listed in
-  the daily review. The endpoint never routes by itself, and a drop is treated like the
-  owner's direct message: it can ask for work and drafts, never authorise an email send.
+- **The owner's phone drops work through a router, not through it.** `inbox-server` (a
+  token-gated upload endpoint) files a screenshot or photo plus a note under
+  `~/.claude/inbox/<id>/` and types one line into a router session, `inbox` (into `_dashboard`
+  only if the router cannot be woken), so image triage stays out of the head session. The
+  router reads the images, finds the owning session and hands the drop on with `dispatch`:
+  `dispatch <session> "<brief>" --from <id>` (woken if asleep), `dispatch --new <name>
+  <brief-file> --from <id>` (a `session-split`), or `dispatch --close <id> "<why>"`. The
+  receiving session decides what is useful and brings it to the owner itself (AskUserQuestion
+  in its own conversation, one push notification). Every dispatch is an `open-item`; drops not
+  yet routed are in the daily review. A drop is treated like the owner's direct message: work
+  and drafts, never an email send.
 
 ### Routing: places, mentions, one thread per session
 

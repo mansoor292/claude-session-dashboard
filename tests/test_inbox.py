@@ -62,6 +62,7 @@ class Http(unittest.TestCase):
         tok = os.path.join(self.home, "token"); open(tok, "w").write("s3cret\n")
         self.m.TOKEN_FILE = tok; self.m.INBOX = os.path.join(self.home, "inbox"); os.makedirs(self.m.INBOX)
         self.told = []; self.m.tell = lambda line: (self.told.append(line) or True, "-> told")
+        self.m.spawn = lambda f, *a: f(*a)                       # deliver inline, so the test can see it
         self.m.time.sleep = lambda s: None
         self.srv = ThreadingHTTPServer(("127.0.0.1", 0), self.m.H)
         threading.Thread(target=self.srv.serve_forever, daemon=True).start()
@@ -87,8 +88,19 @@ class Http(unittest.TestCase):
         (iid,) = os.listdir(self.m.INBOX)
         self.assertIn(iid, text)
         self.assertTrue(os.path.exists(os.path.join(self.m.INBOX, iid, "1.png")))
+        import time
+        for _ in range(40):                                   # the router is told after the phone has its answer
+            if "told" in json.load(open(os.path.join(self.m.INBOX, iid, "meta.json"))): break
+            time.sleep(0.05)
         self.assertTrue(json.load(open(os.path.join(self.m.INBOX, iid, "meta.json")))["told"])
         self.assertEqual(len(self.told), 1); self.assertIn("vercel alert", self.told[0])
+
+    def test_router_first_then_head_session(self):
+        calls = []
+        def run(cmd, **k):
+            calls.append(cmd[2]); return types.SimpleNamespace(returncode=0 if cmd[2] == "_dashboard" else 1, stdout="", stderr="no such session")
+        ok, out = load("inbox-server", self.home).tell("x", run=run)
+        self.assertTrue(ok); self.assertEqual(calls, ["inbox", "_dashboard"])
 
     def test_empty_drop_refused(self):
         self.assertEqual(self.post("?k=s3cret", "text/plain", b"")[0], 400)
@@ -111,6 +123,9 @@ class Dispatch(unittest.TestCase):
         self.assertTrue(s.startswith(self.d.TELL_PREFIX))
         self.assertIn("~/inbox/a/1.png", s); self.assertIn("open-item done oi-60", s)
         self.assertIn('"%s"' % self.d.TELL_PREFIX, open(os.path.join(BIN, "bc-threads")).read())
+        self.assertNotIn("AskUserQuestion", s)                       # not from the phone: no owner prompt
+        self.assertIn("AskUserQuestion", self.d.existing_line("x", [], "oi-1", phone=True))
+        self.assertIn("PushNotification", self.d.new_brief("GOAL: x", [], None, phone=True))
 
     def test_new_brief_lists_images(self):
         b = self.d.new_brief("GOAL: x\n", [os.path.join(self.home, "i/1.png")], "oi-61")
