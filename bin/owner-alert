@@ -1,0 +1,84 @@
+#!/usr/bin/env python3
+"""owner-alert: one line to the owner's phone, from a session that needs them.
+
+  owner-alert "<what you need from them, in a line>" [--session <name>] [--dry-run]
+
+Sends to the owner's own WhatsApp chat (`alert_whatsapp` in ~/.claude/owner.json, 0600, never in
+this repo) through the chat bridge, with the session's claude.ai link appended so one tap opens
+the conversation that is asking. The session defaults to the tmux session you run it in.
+
+Only ever the owner: there is no recipient argument. Throttled to one alert per session per 10
+minutes and 12 an hour in all, because an alert that cries wolf stops being read. Chosen by the
+owner on 2026-12-13 for drops from the phone inbox, after the built-in push notification proved
+unreliable for a session the box types into (it reads the typing as the owner at the keyboard).
+"""
+import argparse, json, os, subprocess, sys, time, urllib.parse, urllib.request
+
+HOME = os.path.expanduser("~")
+STATE = os.path.join(HOME, ".claude", "owner-alert.json")
+DASH = os.environ.get("DASHBOARD_URL", "http://127.0.0.1:5000")
+WA = os.environ.get("OWNER_ALERT_WA_BIN", "/usr/local/bin/wa-threads")
+PER_SESSION_S, PER_HOUR = 600, 12
+
+
+def owner_jid():
+    try: return (json.load(open(os.path.join(HOME, ".claude", "owner.json"))) or {}).get("alert_whatsapp") or ""
+    except Exception: return ""
+
+
+def me():
+    r = subprocess.run(["tmux", "display-message", "-p", "#{session_name}"], capture_output=True, text=True)
+    return r.stdout.strip() if r.returncode == 0 else ""
+
+
+def link(session):
+    """The session's claude.ai link, from the dashboard's view of the bridges; "" if unknown."""
+    try:
+        with urllib.request.urlopen(DASH + "/api/sessions", timeout=10) as r: rows = json.load(r)
+    except Exception:
+        return ""
+    rows = rows if isinstance(rows, list) else rows.get("sessions", [])
+    for row in rows:
+        if row.get("name") == session and row.get("bridge"):
+            return "https://claude.ai/code/" + urllib.parse.quote(row["bridge"])
+    return ""
+
+
+def throttled(st, session, now):
+    recent = [t for t in st.get("sent", []) if now - t < 3600]
+    if len(recent) >= PER_HOUR: return "%d alerts in the last hour already" % len(recent)
+    last = (st.get("last") or {}).get(session, 0)
+    if now - last < PER_SESSION_S: return "%s alerted %d s ago" % (session, now - last)
+    return ""
+
+
+def compose(text, session, url):
+    s = " ".join(text.split())
+    return "%s%s%s" % ((session + ": ") if session else "", s, (" " + url) if url else "")
+
+
+def main():
+    ap = argparse.ArgumentParser(prog="owner-alert", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("text"); ap.add_argument("--session", default=""); ap.add_argument("--dry-run", action="store_true")
+    a = ap.parse_args()
+    session = a.session or me()
+    jid = owner_jid()
+    if not jid: sys.exit("owner-alert: no alert_whatsapp in ~/.claude/owner.json")
+    try: st = json.load(open(STATE))
+    except Exception: st = {}
+    now = int(time.time())
+    why = throttled(st, session, now)
+    if why: sys.exit("owner-alert: not sent, %s" % why)
+    msg = compose(a.text, session, link(session) if session else "")
+    if a.dry_run: print("WOULD SEND:", msg); return
+    r = subprocess.run([WA, "reply", jid, msg], capture_output=True, text=True, timeout=120)
+    if r.returncode: sys.exit("owner-alert: send failed: %s" % (r.stderr or r.stdout).strip()[:200])
+    st.setdefault("sent", []).append(now); st["sent"] = [t for t in st["sent"] if now - t < 3600]
+    st.setdefault("last", {})[session] = now
+    with open(STATE + ".tmp", "w") as f: json.dump(st, f)
+    os.replace(STATE + ".tmp", STATE)
+    print("alerted the owner: %s" % msg)
+
+
+if __name__ == "__main__":
+    main()

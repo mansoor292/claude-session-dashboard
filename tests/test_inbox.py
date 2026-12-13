@@ -125,7 +125,7 @@ class Dispatch(unittest.TestCase):
         self.assertIn('"%s"' % self.d.TELL_PREFIX, open(os.path.join(BIN, "bc-threads")).read())
         self.assertNotIn("AskUserQuestion", s)                       # not from the phone: no owner prompt
         self.assertIn("AskUserQuestion", self.d.existing_line("x", [], "oi-1", phone=True))
-        self.assertIn("PushNotification", self.d.new_brief("GOAL: x", [], None, phone=True))
+        self.assertIn("owner-alert", self.d.new_brief("GOAL: x", [], None, phone=True))
 
     def test_new_brief_lists_images(self):
         b = self.d.new_brief("GOAL: x\n", [os.path.join(self.home, "i/1.png")], "oi-61")
@@ -151,6 +151,25 @@ class Dispatch(unittest.TestCase):
         self.drop("20261213-0402-cccc")
         a = types.SimpleNamespace(image=None, from_id="20261213-0402-cccc")
         self.assertEqual([os.path.basename(p) for p in self.d.images_from(a)], ["1.png"])
+
+
+class OwnerAlert(unittest.TestCase):
+    def setUp(self):
+        self.old = os.environ.get("HOME"); self.home = tempfile.mkdtemp(); self.o = load("owner-alert", self.home)
+    def tearDown(self): os.environ["HOME"] = self.old
+
+    def test_throttle(self):
+        self.assertEqual(self.o.throttled({}, "s", 10000), "")
+        self.assertIn("ago", self.o.throttled({"last": {"s": 9800}}, "s", 10000))
+        self.assertEqual(self.o.throttled({"last": {"s": 9000}}, "s", 10000), "")
+        self.assertIn("last hour", self.o.throttled({"sent": [9990] * 12}, "t", 10000))
+
+    def test_compose_and_no_owner(self):
+        self.assertEqual(self.o.compose("a  question\n", "gulliver", "https://x/y"), "gulliver: a question https://x/y")
+        import subprocess, sys
+        r = subprocess.run([sys.executable, os.path.join(BIN, "owner-alert"), "x", "--session", "s"], capture_output=True,
+                           text=True, env=dict(os.environ, HOME=self.home))
+        self.assertNotEqual(r.returncode, 0); self.assertIn("no alert_whatsapp", r.stderr)
 
 
 if __name__ == "__main__":

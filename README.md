@@ -184,8 +184,11 @@ keeps it running on its own tmux socket).
   router reads the images, finds the owning session and hands the drop on with `dispatch`:
   `dispatch <session> "<brief>" --from <id>` (woken if asleep), `dispatch --new <name>
   <brief-file> --from <id>` (a `session-split`), or `dispatch --close <id> "<why>"`. The
-  receiving session decides what is useful and brings it to the owner itself (AskUserQuestion
-  in its own conversation, one push notification). Every dispatch is an `open-item`; drops not
+  receiving session decides what is useful and brings it to the owner itself: one
+  `owner-alert` (a chat line to the owner with that session's link; only ever the owner,
+  throttled) and then AskUserQuestion in its own conversation. The built-in push notification
+  is not used: it is skipped for a session the box types into, which reads as the owner at
+  the keyboard. Every dispatch is an `open-item`; drops not
   yet routed are in the daily review. A drop is treated like the owner's direct message: work
   and drafts, never an email send.
 
@@ -529,7 +532,7 @@ Configure via environment (see `.env.example`); at minimum `DEV_DOMAIN=dev.examp
 
 ```bash
 cd ~/session-dashboard
-sudo install -m 755 bin/{bc-threads,bc-hook,catalog-qa-gate,chrome-for,claude-grid,claude-ls,claude-sessions-init,decision-log,email-allow,email-send-gate,fork-tmux,login-watch,open-item,dispatch,session-sleep,session-split,tmux-web,wa-threads} /usr/local/bin/
+sudo install -m 755 bin/{bc-threads,bc-hook,catalog-qa-gate,chrome-for,claude-grid,claude-ls,claude-sessions-init,decision-log,email-allow,email-send-gate,fork-tmux,login-watch,open-item,dispatch,owner-alert,session-sleep,session-split,tmux-web,wa-threads} /usr/local/bin/
 sudo ln -sf /usr/local/bin/session-sleep /usr/local/bin/session-wake
 cp bin/relaunch.sh bin/manifest-sync.py ~/ && chmod +x ~/relaunch.sh ~/manifest-sync.py
 mkdir -p ~/.claude/wa-bridge && cp bin/wa-bridge.js ~/.claude/wa-bridge/
@@ -686,7 +689,7 @@ bin/bc-threads, bin/bc-hook    tracker bridge (Basecamp) and its webhook doorbel
 bin/wa-bridge.js, wa-threads   chat bridge (WhatsApp): connection on a Unix socket, routing CLI
 bin/session-sleep, session-split, fork-tmux     session lifecycle
 bin/open-item, decision-log, daily-review       accounting: direct asks, decisions, daily report
-bin/inbox-server, dispatch                      phone drops to _dashboard, and handing work on
+bin/inbox-server, dispatch, owner-alert         phone drops, handing work on, a line to the owner
 bin/login-watch                Claude login expiry and outage alerts
 bin/email-send-gate, email-allow                the email send gate (PreToolUse hook) and its switch
 bin/catalog-qa-gate            example release gate (catalog link and cover checker)
