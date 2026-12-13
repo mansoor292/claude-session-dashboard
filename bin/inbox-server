@@ -97,6 +97,13 @@ def parse_body(ct, raw):
     return "\n\n".join(note), hint, images
 
 
+def write_json(p, obj):
+    """Whole file or nothing: dispatch --inbox and the daily review read meta.json while the
+    router is being told, and a truncate-then-write shows them an empty file."""
+    with open(p + ".tmp", "w") as f: json.dump(obj, f, indent=1)
+    os.replace(p + ".tmp", p)
+
+
 def new_id():
     return time.strftime("%Y%m%d-%H%M%S", time.gmtime()) + "-" + secrets.token_hex(2)
 
@@ -118,7 +125,7 @@ def save_item(note, hint, images, meta, inbox=None):
         with open(os.path.join(d, "note.txt"), "w") as f: f.write(note + "\n")
     meta = dict(meta, id=iid, at=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
                 images=[os.path.basename(p) for p in paths], hint=hint, note_chars=len(note))
-    with open(os.path.join(d, "meta.json"), "w") as f: json.dump(meta, f, indent=1)
+    write_json(os.path.join(d, "meta.json"), meta)
     return iid, paths
 
 
@@ -161,7 +168,7 @@ def deliver(iid, line, inbox=None):
     p = os.path.join(inbox or INBOX, iid, "meta.json")
     with open(p) as f: meta = json.load(f)
     meta["told"] = ok; meta["tell_out"] = out
-    with open(p, "w") as f: json.dump(meta, f, indent=1)
+    write_json(p, meta)
     sys.stderr.write("TOLD %s ok=%s %s\n" % (iid, ok, out[:200])); sys.stderr.flush()
     return ok
 

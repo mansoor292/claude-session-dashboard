@@ -93,7 +93,8 @@ def mark_routed(iid, rec):
     try: old = json.load(open(p))
     except Exception: old = []
     old.append(dict(rec, at=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())))
-    with open(p, "w") as f: json.dump(old, f, indent=1)
+    with open(p + ".tmp", "w") as f: json.dump(old, f, indent=1)
+    os.replace(p + ".tmp", p)
 
 
 def unrouted(inbox=None):
