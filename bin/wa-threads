@@ -315,11 +315,23 @@ def cmd_untrack(a):
     save(reg); print("untracked %s (transcript kept)" % a.jid)
 
 
+def owner_state(name):
+    """alive / ASLEEP / QUARANTINED / GONE. A sleeping owner wakes on the next message; only a
+    session with no resume record is gone (the label said MISSING for every sleeper until 2026-12-13)."""
+    if tmux_has(name): return "alive"
+    try:
+        with open(os.path.join(HOME, ".claude", "sleeping.json")) as f: rec = json.load(f).get(name)
+    except Exception:
+        rec = None
+    if rec is None: return "GONE"
+    return "QUARANTINED" if rec.get("quarantine") else "ASLEEP"
+
+
 def cmd_places(a):
     reg = load()
     if not reg["chats"]: print("nothing tracked"); return
     for jid, r in sorted(reg["chats"].items()):
-        alive = "alive" if tmux_has(r.get("session") or "") else "MISSING"
+        alive = owner_state(r.get("session") or "")
         print("%-34s -> %-16s [%s]  %s" % (jid, r.get("session"), alive, r.get("name") or ""))
 
 

@@ -670,6 +670,7 @@ python3 tests/test_bc_threads_registry.py bin/bc-threads      # registry safety,
 python3 tests/test_login_watch.py                             # login alerts
 python3 tests/test_open_item.py                               # direct asks
 python3 tests/test_inbox.py                                   # phone inbox endpoint and dispatch
+python3 tests/test_wa_places.py                               # chat places: asleep is not missing
 ```
 
 Changes to the bridge are expected to come with a test that fails before the change and passes
