@@ -207,6 +207,7 @@ bc-threads assign <comment> <session> [--fork]   give an unrouted mention an own
 bc-threads scope <project> <session>         whole-project binding (a person's act only)
 bc-threads topic <session> <topic>           let one session own several threads on one topic
 bc-threads tell <session> "<text>"           type into a session, waking it, and prove it landed
+bc-threads held [--drop <id>]               lines held back from a session with a question or dialog open
 ```
 
 How a mention is routed, in order:

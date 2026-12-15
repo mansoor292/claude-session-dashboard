@@ -21,6 +21,7 @@ def load_module(tmp):
     os.environ["BC_THREADS_FILE"] = os.path.join(tmp, "bc-threads.json")
     os.environ["BC_HISTORY_FILE"] = os.path.join(tmp, "bc-history.jsonl")
     os.environ["BC_TRANSCRIPTS_DIR"] = os.path.join(tmp, "transcripts")
+    os.environ["BC_HELD_FILE"] = os.path.join(tmp, "held-tells.json")
     src = open(SRC).read()
     cut = src.rfind("\n", 0, src.index("argparse.ArgumentParser("))
     m = types.ModuleType("bct")
@@ -422,9 +423,103 @@ class DeliverTests(unittest.TestCase):
         self._transcript([("2000-01-01T00:00:00.000Z", "Basecamp \u2014 same text")])
         with self.assertRaises(RuntimeError): self.m.deliver("s", "Basecamp \u2014 same text")
 
+    # -- 2026-12-14/15, reported by the inbox router: a line typed into a busy session is
+    #    queued, not written as a user entry, so it read as lost and was typed twice; and a
+    #    line typed into an open AskUserQuestion became the answers to the owner's questions.
+    def _entry(self, path, entry):
+        with open(path, "a") as f: f.write(json.dumps(entry) + "\n")
+
+    def test_a_line_queued_behind_a_busy_turn_is_taken(self):
+        path = self._transcript(); h = self
+        def status():
+            if h.keys.count("Enter") == 1 and not getattr(h, "done", False):
+                h._entry(path, {"type": "queue-operation", "operation": "enqueue", "timestamp": "2999-01-01T00:00:00Z",
+                                "content": "<pasted_content id=\"0e38\">\nTask from Mansoor (via _dashboard): Another listing"})
+                h.done = True
+            return {"s": dict(alive=True, status="busy" if h.keys.count("Enter") < 1 or n["i"] < 200 else "idle")}
+        n = {"i": 0}
+        def counted():
+            n["i"] += 1; return status()
+        self.m.sessions = counted
+        self.assertEqual(self.m.deliver("s", "Task from Mansoor (via _dashboard): Another listing"), "told")
+        self.assertEqual(self.keys.count("Enter"), 1, "queued counts as taken: typed once")
+
+    def test_a_queued_command_attachment_is_taken(self):
+        path = self._transcript(); h = self
+        def status():
+            if h.keys.count("Enter") == 1 and not getattr(h, "done", False):
+                h._entry(path, {"type": "attachment", "timestamp": "2999-01-01T00:00:00Z",
+                                "attachment": {"type": "queued_command", "prompt": "Inbox line for you"}}); h.done = True
+            return {"s": dict(alive=True, status="idle")}
+        self.m.sessions = status
+        self.assertEqual(self.m.deliver("s", "Inbox line for you"), "told")
+        self.assertEqual(self.keys.count("Enter"), 1)
+
+    def test_an_open_question_is_never_typed_into(self):
+        self.m.HELD_WAIT = 0
+        self.m.sessions = lambda: {"s": dict(alive=True, status="waiting", waiting_for="input needed")}
+        self.assertEqual(self.m.deliver("s", "the drop was a mistake"), "held")
+        self.assertEqual(self.keys, [], "no keys reach a session whose question is open")
+        held = json.load(open(self.m.HELD_FILE))
+        self.assertEqual([(i["session"], i["text"]) for i in held], [("s", "the drop was a mistake")])
+
+    def test_a_dialog_in_the_pane_holds_the_line_too(self):
+        self.m.HELD_WAIT = 0; self.pane = "  5. Type something.\nEnter to select \u00b7 Esc to cancel"
+        self.assertEqual(self.m.deliver("s", "hello there"), "held"); self.assertEqual(self.keys, [])
+
+    def test_the_retype_is_held_when_a_question_opened_meanwhile(self):
+        self.m.HELD_WAIT = 0; self._transcript(); n = {"i": 0}
+        def status():
+            n["i"] += 1
+            return {"s": dict(alive=True, status="idle" if n["i"] <= 5 else "waiting")}   # lost while idle, then a question opens
+        self.m.sessions = status
+        self.assertEqual(self.m.deliver("s", "hello there"), "held")
+        self.assertEqual(self.keys.count("Enter"), 1, "never a second typing into the question")
+
+    def test_without_hold_an_open_question_raises(self):
+        self.m.HELD_WAIT = 0
+        self.m.sessions = lambda: {"s": dict(alive=True, status="waiting")}
+        with self.assertRaises(self.m.Held): self.m.deliver("s", "x", hold=False)
+        self.assertFalse(os.path.exists(self.m.HELD_FILE))
+
     def test_prompt_ready(self):
         self.pane = "Resume full session\n  Enter to confirm"; self.assertFalse(self.m.prompt_ready("s"))
         self.pane = "\u276f \n  bypass permissions on"; self.assertTrue(self.m.prompt_ready("s"))
+
+
+class HeldDrainTests(unittest.TestCase):
+    """The watch sweep types a held line once the question that held it is closed."""
+
+    def setUp(self):
+        self.m = load_module(tempfile.mkdtemp()); m = self.m
+        self.status, self.typed, self.live, self.quar = {"s": "waiting"}, [], {"s", "_dashboard"}, set()
+        m.sessions = lambda: {n: dict(alive=True, status=st) for n, st in self.status.items()}
+        m.pane_blocked = lambda n: False
+        m.tmux_has = lambda n: n in self.live
+        m.asleep = lambda n: False
+        m.quarantined = lambda n: n in self.quar
+        real = m.deliver
+        def fake(n, t, hold=True):
+            if n != "_dashboard" and m.held_by(n):
+                if not hold: raise m.Held(n)
+                return real(n, t, hold)
+            self.typed.append((n, t)); return "told"
+        m.HELD_WAIT = 0; m.deliver = fake
+        m.hold_line("s", "the line", "a question or dialog is open")
+
+    def test_kept_while_the_question_is_open(self):
+        self.m.drain_held("_dashboard")
+        self.assertEqual(self.typed, []); self.assertEqual(len(json.load(open(self.m.HELD_FILE))), 1)
+
+    def test_typed_once_the_question_closes(self):
+        self.status["s"] = "idle"; self.m.drain_held("_dashboard")
+        self.assertEqual(self.typed, [("s", "the line")]); self.assertEqual(json.load(open(self.m.HELD_FILE)), [])
+        self.m.drain_held("_dashboard"); self.assertEqual(len(self.typed), 1, "typed once, not every sweep")
+
+    def test_a_quarantined_session_has_its_line_dropped_and_reported(self):
+        self.quar.add("s"); self.m.drain_held("_dashboard")
+        self.assertEqual(json.load(open(self.m.HELD_FILE)), [])
+        self.assertTrue(any(n == "_dashboard" and "dropped" in t for n, t in self.typed))
 
 
 class GateTests(unittest.TestCase):
@@ -574,6 +669,13 @@ class TellTests(unittest.TestCase):
     def test_an_unknown_session_is_an_error(self):
         with self.assertRaises(SystemExit): self.tell("nobody")
         self.assertEqual(self.told, [])
+
+    def test_a_held_line_is_reported_not_failed(self):
+        self.live.add("s1"); self.m.deliver = lambda n, t: "held"
+        import io, contextlib
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out): self.tell("s1")
+        self.assertIn("held for s1", out.getvalue())
 
     def test_a_delivery_never_taken_fails_loudly(self):
         self.live.add("s1")

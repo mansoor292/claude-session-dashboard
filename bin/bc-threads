@@ -265,6 +265,7 @@ def sessions():
         cur = out.get(name)
         if cur is None or (alive and not cur["alive"]):
             out[name] = {"alive": alive, "status": d.get("status") or "",
+                         "waiting_for": d.get("waitingFor") or "",
                          "bridge": d.get("bridgeSessionId") or ""}
     return out
 
@@ -447,19 +448,34 @@ def transcript_of(name):
     return None
 
 
+def _text(c):
+    return c if isinstance(c, str) else " ".join(b.get("text", "") for b in c if isinstance(b, dict)) if isinstance(c, list) else ""
+
+
 def transcript_has(path, needle, since):
-    """Is there a user entry at or after `since` (ISO, UTC) whose text contains `needle`?"""
+    """Has the session taken a line containing `needle` at or after `since` (ISO, UTC)?
+
+    Taken means a user entry, or a line queued behind a running turn. A busy session does
+    not write a user entry for typed input: Claude Code records a `queue-operation` enqueue
+    and later feeds it in as a `queued_command` attachment. Only user entries counted until
+    2026-12-15, so a line typed into a busy session read as lost and was typed a second time,
+    and `tell` reported "typed twice and never taken" for text that had gone in (the inbox
+    router's dispatch to a research session, 2026-12-14)."""
     needle = " ".join(needle.split())
     try: fh = open(path, "rb")
     except (OSError, TypeError): return False
     with fh:
         for raw in fh:
-            if b'"user"' not in raw: continue
+            if b'"user"' not in raw and b"queue-operation" not in raw and b"queued_command" not in raw: continue
             try: e = json.loads(raw.decode("utf-8", "replace"))
             except Exception: continue
-            if e.get("type") != "user" or (e.get("timestamp") or "") < since: continue
-            c = (e.get("message") or {}).get("content")
-            t = c if isinstance(c, str) else " ".join(b.get("text", "") for b in c if isinstance(b, dict)) if isinstance(c, list) else ""
+            if (e.get("timestamp") or "") < since: continue
+            typ = e.get("type")
+            if typ == "user": t = _text((e.get("message") or {}).get("content"))
+            elif typ == "queue-operation" and e.get("operation") == "enqueue": t = _text(e.get("content"))
+            elif typ == "attachment" and (e.get("attachment") or {}).get("type") == "queued_command":
+                t = _text(e["attachment"].get("prompt"))
+            else: continue
             if needle in " ".join(t.split()): return True
     return False
 
@@ -501,8 +517,110 @@ def in_transcript(name, needle, since):
     return False
 
 
-def deliver(name, text):
-    """Type one line, then Enter — and check it was taken. A delivery typed into a TUI that
+HELD_FILE = os.path.expanduser(os.environ.get("BC_HELD_FILE", "~/.claude/held-tells.json"))
+HELD_WAIT = int(os.environ.get("BC_HELD_WAIT", "20"))          # seconds a tell waits for a question to close
+HELD_GIVE_UP = 3                                               # failed typings before a held line is dropped
+
+
+class Held(RuntimeError):
+    pass
+
+
+def held_by(name):
+    """Why typing into this session now would land in the wrong place, else None.
+
+    "waiting" is Claude Code's own word for a session whose keyboard belongs to a dialog: an
+    AskUserQuestion ("input needed"), a permission prompt, /login ("dialog open"). Keys typed
+    there pick options. The pane test catches overlays the status does not report."""
+    info = sessions().get(name) or {}
+    if (info.get("status") or "") == "waiting":
+        return "a question or dialog is open (%s)" % (info.get("waiting_for") or "waiting")
+    if pane_blocked(name): return "a dialog is open"
+    return None
+
+
+def wait_free(name, secs):
+    """held_by(), after waiting up to `secs` for it to clear."""
+    end = time.time() + secs
+    while True:
+        why = held_by(name)
+        if not why or time.time() >= end: return why
+        time.sleep(2)
+
+
+def _held_rw(fn):
+    """Read-modify-write HELD_FILE under its own lock; fn(list) returns the new list."""
+    with open(HELD_FILE + ".lock", "w") as lk:
+        fcntl.flock(lk, fcntl.LOCK_EX)
+        try: items = json.load(open(HELD_FILE))
+        except Exception: items = []
+        new = fn(items)
+        if new is not None:
+            tmp = HELD_FILE + ".tmp"
+            with open(tmp, "w") as f: json.dump(new, f, indent=1)
+            os.chmod(tmp, 0o600); os.replace(tmp, HELD_FILE)
+        return items
+
+
+def hold_line(name, line, why):
+    rec = {"id": "%x" % int(time.time() * 1000), "session": name, "text": line, "why": why,
+           "since": int(time.time()), "tries": 0}
+    _held_rw(lambda items: items + [rec])
+    note("hold", title="tell", session=name, why=why)
+
+
+def drain_held(notify=None, dry=False):
+    """Type every held line whose session's question has closed. Run by each watch sweep.
+
+    A held line waits as long as the question does; it is never typed into one. A session
+    that went to sleep is woken; one that is quarantined or gone has its lines dropped and
+    `notify` told. After HOLD_NAG_HOURS `notify` hears once that a line is still held."""
+    items = _held_rw(lambda items: None)
+    done, upd, gone_msgs = set(), {}, []
+    for it in items:
+        name = it["session"]; age_h = (time.time() - it["since"]) / 3600.0
+        if quarantined(name) or not (tmux_has(name) or asleep(name)):
+            done.add(it["id"]); gone_msgs.append("%s (%s): %s" % (name, "quarantined" if quarantined(name) else "gone", it["text"][:120]))
+            continue
+        why = held_by(name) if tmux_has(name) else None
+        if why:
+            print("-- held line for %s still waiting: %s" % (name, why))
+            if age_h >= HOLD_NAG_HOURS and not it.get("nagged") and notify and notify != name and not dry:
+                upd[it["id"]] = {"nagged": True}
+                try:
+                    deliver(notify, "Notice only: a line for %s has been held %.0fh because %s. It is typed as soon as that closes; "
+                                    "the line: %s" % (name, age_h, why, it["text"][:200]))
+                except Exception: pass
+            continue
+        if dry: print("-- would type the held line into %s" % name); continue
+        if not tmux_has(name):
+            print("-- %s is asleep \u2014 waking it for a held line" % name)
+            if not wake(name): continue
+        try:
+            deliver(name, it["text"], hold=False); done.add(it["id"])
+            print("-> typed held line into %s" % name)
+        except Held:
+            continue
+        except Exception as e:
+            tries = it.get("tries", 0) + 1; upd[it["id"]] = {"tries": tries}
+            print("!! held line for %s not taken (%d): %s" % (name, tries, str(e)[:100]))
+            if tries >= HELD_GIVE_UP:
+                done.add(it["id"]); gone_msgs.append("%s (not taken %d times): %s" % (name, tries, it["text"][:120]))
+    if done or upd:
+        _held_rw(lambda cur: [dict(i, **upd.get(i["id"], {})) for i in cur if i["id"] not in done])
+    if gone_msgs and notify and not dry:
+        try: deliver(notify, "Held lines dropped, never typed: " + " | ".join(gone_msgs))
+        except Exception: pass
+
+
+def deliver(name, text, hold=True):
+    """Type one line, then Enter — and check it was taken. Returns "told", or "held" when the
+    session has a question or dialog open (see held_by): then nothing is typed, the line goes
+    to HELD_FILE and the 2-minute sweep types it once the question is closed. hold=False
+    raises Held instead (the sweep's own retry).
+
+    Typed into an open AskUserQuestion, a line becomes the answer: on 2026-12-15 an inbox
+    dispatch, typed twice, answered two questions that were the owner's. A delivery typed into a TUI that
     is still loading, or whose Enter is swallowed, leaves no trace. One retry, then reported.
 
     The proof is the message in the session's own transcript. "The session went busy" was
@@ -517,24 +635,30 @@ def deliver(name, text):
     needle = line[:60]
     sock = socket_for(name)
     for attempt in (1, 2):
+        why = wait_free(name, HELD_WAIT if attempt == 1 else 0)
+        if why:
+            if not hold: raise Held("%s: %s" % (name, why))
+            hold_line(name, line, why + ("" if attempt == 1 else "; the first typing was not seen"))
+            print("-- %s: %s \u2014 nothing typed; held for the sweep" % (name, why))
+            return "held"
         since = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(time.time() - 5))
         subprocess.run([TMUX, "-L", sock, "send-keys", "-t", name, "-l", line], check=True)
         time.sleep(0.6)
         subprocess.run([TMUX, "-L", sock, "send-keys", "-t", name, "Enter"], check=True)
-        if name.startswith("_"): return                 # internal sessions: no status to wait on
+        if name.startswith("_"): return "told"          # internal sessions: no status to wait on
         seen = in_transcript(name, needle, since)
-        if seen: return
+        if seen: return "told"
         if seen is None:                                # no transcript to read: the pane test
             for _ in range(12):
                 time.sleep(1)
                 st = sessions().get(name, {}).get("status") or ""
-                if st in BLOCKED_STATUS: return         # busy/waiting: it took the message
+                if st in BLOCKED_STATUS: return "told"  # busy/waiting: it took the message
             try:
                 pane = subprocess.run([TMUX, "-L", sock, "capture-pane", "-p", "-t", name + ":", "-S", "-30"],
                                       capture_output=True, text=True, timeout=15).stdout
             except Exception:
                 pane = ""
-            if line[:40] in pane: return                 # echoed as a submitted message
+            if line[:40] in pane: return "told"          # echoed as a submitted message
         print("!! %s: delivery not taken (attempt %d) — retyping" % (name, attempt))
         note("hold", title="delivery", session=name, why="delivery not taken, attempt %d" % attempt)
     raise RuntimeError("delivery to %s was typed twice and never taken" % name)
@@ -1541,6 +1665,8 @@ def cmd_watch(a):
         if dialog_sweep(reg, resolve_session(a.notify), dry=a.dry_run): save(reg)
     except Exception as e:
         print("!! dialog sweep failed: %s" % str(e)[:120])
+    try: drain_held(resolve_session(a.notify), dry=a.dry_run)
+    except Exception as e: print("!! held-line sweep failed: %s" % str(e)[:120])
     if not reg["places"] and a.verbose: print("no places tracked")
     dirty = False
     cached = len(reg["parents"])
@@ -2239,10 +2365,25 @@ def cmd_tell(a):
         print("-- %s is asleep — waking it" % sess)
         if not wake(sess): sys.exit("could not wake %s" % sess)
     try:
-        deliver(sess, a.text)
+        res = deliver(sess, a.text)
     except RuntimeError as e:
         sys.exit("!! %s" % e)
+    if res == "held":
+        print("-> held for %s: it has a question or dialog open, so nothing was typed; the 2-minute sweep "
+              "types it once that closes (bc-threads held)" % sess); return
     print("-> told %s" % sess)
+
+
+def cmd_held(a):
+    """List the lines held back from sessions with a question open, or drop one by id."""
+    if a.drop:
+        items = _held_rw(lambda cur: [i for i in cur if i["id"] != a.drop])
+        print("dropped %s" % a.drop if any(i["id"] == a.drop for i in items) else "no held line %s" % a.drop); return
+    items = _held_rw(lambda cur: None)
+    if not items: print("nothing held"); return
+    for i in items:
+        print("%s  %-36s %5.1fh  %s\n      %s" % (i["id"], i["session"][:36], (time.time() - i["since"]) / 3600.0,
+                                                i["why"], clip(i["text"], 160)))
 
 
 def cmd_assign(a):
@@ -2538,6 +2679,8 @@ sp = sub.add_parser("assign"); sp.add_argument("cid"); sp.add_argument("session"
 sp.set_defaults(fn=cmd_assign)
 sp = sub.add_parser("tell", help="type a line into a session (waking it if asleep) and check it was taken — for timers and watches")
 sp.add_argument("session"); sp.add_argument("text"); sp.set_defaults(fn=cmd_tell)
+sp = sub.add_parser("held", help="lines held back from a session that had a question or dialog open; --drop <id> discards one")
+sp.add_argument("--drop"); sp.set_defaults(fn=cmd_held)
 sp = sub.add_parser("dismiss"); sp.add_argument("cid"); sp.set_defaults(fn=cmd_dismiss)
 sp = sub.add_parser("hooks"); sp.add_argument("--dry-run", action="store_true"); sp.set_defaults(fn=cmd_hooks)
 sp = sub.add_parser("authcheck"); sp.add_argument("--warn-hours", type=float, default=48.0)

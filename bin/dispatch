@@ -166,8 +166,10 @@ def main():
     if rc:
         if item: run(["open-item", "park", item, "dispatch: could not reach the session"])
         sys.exit(rc)
-    mark_routed(a.from_id, {"to": a.target, "new": False, "item": item})
-    print("-> %s%s" % (a.target, (", tracked as " + item) if item else ""))
+    held = "-> held for" in out          # a question was open there: the sweep types it once it closes
+    mark_routed(a.from_id, dict({"to": a.target, "new": False, "item": item}, **({"held": True} if held else {})))
+    print("-> %s%s%s" % (a.target, (", tracked as " + item) if item else "",
+                         " (held: typed when its open question closes)" if held else ""))
 
 
 if __name__ == "__main__":
