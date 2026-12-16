@@ -21,7 +21,7 @@ if [ -f "$HOME/.claude/secrets/.env" ]; then set -a; . "$HOME/.claude/secrets/.e
 STATE="$HOME/.dashboard-session"
 PROJ="$HOME/.claude/projects/$(echo "$DIR" | sed 's#[/._]#-#g')"
 
-tmux -L "$SOCK" has-session -t "$NAME" 2>/dev/null && exit 0   # already up
+tmux -L "$SOCK" has-session -t "=$NAME:" 2>/dev/null && exit 0   # already up
 
 # Resume the recorded conversation when its transcript is still on disk. The pointer is
 # only ever advanced for a session started cold (below), never for one we resumed — so a
@@ -42,11 +42,11 @@ fi
 up=0
 for i in 1 2 3 4 5 6 7 8 9 10; do
   sleep 3
-  p=$(tmux -L "$SOCK" capture-pane -p -t "$NAME" 2>/dev/null)
+  p=$(tmux -L "$SOCK" capture-pane -p -t "=$NAME:" 2>/dev/null)
   echo "$p" | grep -q 'remote-control is active' && { up=1; break; }
-  echo "$p" | grep -q 'trust this folder' && tmux -L "$SOCK" send-keys -t "$NAME" 1 Enter
-  echo "$p" | grep -qE 'Resume full session|Enter to confirm' && tmux -L "$SOCK" send-keys -t "$NAME" Enter
-  echo "$p" | grep -qE 'Bypass Permissions mode' && echo "$p" | grep -q 'Yes, I accept' && tmux -L "$SOCK" send-keys -t "$NAME" 2 Enter
+  echo "$p" | grep -q 'trust this folder' && tmux -L "$SOCK" send-keys -t "=$NAME:" 1 Enter
+  echo "$p" | grep -qE 'Resume full session|Enter to confirm' && tmux -L "$SOCK" send-keys -t "=$NAME:" Enter
+  echo "$p" | grep -qE 'Bypass Permissions mode' && echo "$p" | grep -q 'Yes, I accept' && tmux -L "$SOCK" send-keys -t "=$NAME:" 2 Enter
 done
 
 # A cold start just minted a session id; record it so the next restart resumes it. Its

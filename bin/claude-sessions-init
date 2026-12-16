@@ -5,5 +5,5 @@ DIR="${CODE_ROOT:-$HOME/Code}"
 N="${1:-20}"
 for i in $(seq -w 1 "$N"); do
   S="claude-$i"
-  tmux has-session -t "$S" 2>/dev/null || tmux new-session -d -s "$S" -c "$DIR"
+  tmux has-session -t "=$S" 2>/dev/null || tmux new-session -d -s "$S" -c "$DIR"
 done

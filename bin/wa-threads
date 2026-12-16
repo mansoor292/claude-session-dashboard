@@ -186,12 +186,12 @@ def socket_for(sess):
 
 
 def tmux_has(sess):
-    return subprocess.run([TMUX, "-L", socket_for(sess), "has-session", "-t", sess],
+    return subprocess.run([TMUX, "-L", socket_for(sess), "has-session", "-t", "=" + sess + ":"],
                           capture_output=True).returncode == 0
 
 
 def pane_busy(sess):
-    p = subprocess.run([TMUX, "-L", socket_for(sess), "capture-pane", "-p", "-t", sess, "-S", "-8"],
+    p = subprocess.run([TMUX, "-L", socket_for(sess), "capture-pane", "-p", "-t", "=" + sess + ":", "-S", "-8"],
                        capture_output=True, text=True).stdout
     return bool(re.search(r"esc to interrupt|Compacting conversation|Paste code here|"
                           r"Yes, I accept|trust this folder", p, re.I))
@@ -200,9 +200,9 @@ def pane_busy(sess):
 def deliver(sess, text):
     line = " ".join(text.split())
     sock = socket_for(sess)
-    subprocess.run([TMUX, "-L", sock, "send-keys", "-t", sess, "-l", line], check=True)
+    subprocess.run([TMUX, "-L", sock, "send-keys", "-t", "=" + sess + ":", "-l", line], check=True)
     time.sleep(0.4)
-    subprocess.run([TMUX, "-L", sock, "send-keys", "-t", sess, "Enter"], check=True)
+    subprocess.run([TMUX, "-L", sock, "send-keys", "-t", "=" + sess + ":", "Enter"], check=True)
 
 
 def cmd_status(a):

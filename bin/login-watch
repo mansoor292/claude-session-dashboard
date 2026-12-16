@@ -52,7 +52,7 @@ def pane_errors():
         panes = {}
         names = subprocess.run(["tmux", "ls", "-F", "#S"], capture_output=True, text=True).stdout.split()
         for n in names:
-            panes[n] = subprocess.run(["tmux", "capture-pane", "-p", "-J", "-S", "-300", "-t", n + ":"],
+            panes[n] = subprocess.run(["tmux", "capture-pane", "-p", "-J", "-S", "-300", "-t", "=" + n + ":"],
                                       capture_output=True, text=True).stdout
     # Only Claude's own reply line counts ("● Login reached ..."): a pane that merely quotes the
     # phrase (the head session discussing an outage) raised a false DOWN on 2026-12-09.

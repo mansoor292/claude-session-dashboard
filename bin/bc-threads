@@ -398,7 +398,7 @@ def prompt_ready(name):
     """Is the input line actually on screen? The registry says idle before the resumed TUI has
     finished drawing; a delivery typed then vanishes (Christy's Q&A mentions, 2026-10-26)."""
     try:
-        pane = subprocess.run([TMUX, "-L", socket_for(name), "capture-pane", "-p", "-t", name + ":"],
+        pane = subprocess.run([TMUX, "-L", socket_for(name), "capture-pane", "-p", "-t", "=" + name + ":"],
                               capture_output=True, text=True, timeout=15).stdout
     except Exception:
         return False
@@ -415,19 +415,19 @@ def ensure_bridge(name, wait=30):
     # bridgeSessionId is written. Typing /remote-control then opens the RC MENU, which blocks
     # the pane until someone presses Esc (catholic-shop, 2026-11-03). Read the pane first.
     try:
-        pane = subprocess.run([TMUX, "-L", sock, "capture-pane", "-p", "-t", name + ":"],
+        pane = subprocess.run([TMUX, "-L", sock, "capture-pane", "-p", "-t", "=" + name + ":"],
                               capture_output=True, text=True, timeout=15).stdout
         if "remote-control is active" in pane or "Remote Control" in pane and "Esc to continue" in pane:
-            if "Esc to continue" in pane or RC_MENU.search(pane): subprocess.run([TMUX, "-L", sock, "send-keys", "-t", name + ":", "Escape"], check=False)
+            if "Esc to continue" in pane or RC_MENU.search(pane): subprocess.run([TMUX, "-L", sock, "send-keys", "-t", "=" + name + ":", "Escape"], check=False)
             for _ in range(wait):
                 time.sleep(1)
                 if sessions().get(name, {}).get("bridge"): return True
             return False
     except Exception:
         pass
-    subprocess.run([TMUX, "-L", sock, "send-keys", "-t", name, "-l", "/remote-control"], check=False)
+    subprocess.run([TMUX, "-L", sock, "send-keys", "-t", "=" + name + ":", "-l", "/remote-control"], check=False)
     time.sleep(0.4)
-    subprocess.run([TMUX, "-L", sock, "send-keys", "-t", name, "Enter"], check=False)
+    subprocess.run([TMUX, "-L", sock, "send-keys", "-t", "=" + name + ":", "Enter"], check=False)
     for _ in range(wait):
         time.sleep(1)
         if sessions().get(name, {}).get("bridge"): return True
@@ -548,13 +548,13 @@ def close_rc_menu(name):
     close it (2026-12-16). It only shows the link; Esc closes it and Remote Control stays on.
     Only the last lines count: an Esc into a real question would cancel the owner's question."""
     try:
-        pane = subprocess.run([TMUX, "-L", socket_for(name), "capture-pane", "-p", "-t", name],
+        pane = subprocess.run([TMUX, "-L", socket_for(name), "capture-pane", "-p", "-t", "=" + name + ":"],
                               capture_output=True, text=True, timeout=15).stdout or ""
     except Exception:
         return False
     tail = "\n".join([l for l in pane.splitlines() if l.strip()][-8:])
     if not RC_MENU.search(tail): return False
-    subprocess.run([TMUX, "-L", socket_for(name), "send-keys", "-t", name, "Escape"], check=False)
+    subprocess.run([TMUX, "-L", socket_for(name), "send-keys", "-t", "=" + name + ":", "Escape"], check=False)
     return True
 
 
@@ -661,9 +661,9 @@ def deliver(name, text, hold=True):
             print("-- %s: %s \u2014 nothing typed; held for the sweep" % (name, why))
             return "held"
         since = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(time.time() - 5))
-        subprocess.run([TMUX, "-L", sock, "send-keys", "-t", name, "-l", line], check=True)
+        subprocess.run([TMUX, "-L", sock, "send-keys", "-t", "=" + name + ":", "-l", line], check=True)
         time.sleep(0.6)
-        subprocess.run([TMUX, "-L", sock, "send-keys", "-t", name, "Enter"], check=True)
+        subprocess.run([TMUX, "-L", sock, "send-keys", "-t", "=" + name + ":", "Enter"], check=True)
         if name.startswith("_"): return "told"          # internal sessions: no status to wait on
         seen = in_transcript(name, needle, since)
         if seen: return "told"
@@ -673,7 +673,7 @@ def deliver(name, text, hold=True):
                 st = sessions().get(name, {}).get("status") or ""
                 if st in BLOCKED_STATUS: return "told"  # busy/waiting: it took the message
             try:
-                pane = subprocess.run([TMUX, "-L", sock, "capture-pane", "-p", "-t", name + ":", "-S", "-30"],
+                pane = subprocess.run([TMUX, "-L", sock, "capture-pane", "-p", "-t", "=" + name + ":", "-S", "-30"],
                                       capture_output=True, text=True, timeout=15).stdout
             except Exception:
                 pane = ""
@@ -746,7 +746,7 @@ def dialog_sweep(reg, notify, dry=False):
     live = {n: i for n, i in sessions().items() if i.get("alive") and not n.startswith("_")}
     for name in sorted(live):
         try:
-            pane = subprocess.run([TMUX, "-L", socket_for(name), "capture-pane", "-p", "-t", name + ":"],
+            pane = subprocess.run([TMUX, "-L", socket_for(name), "capture-pane", "-p", "-t", "=" + name + ":"],
                                   capture_output=True, text=True, timeout=15).stdout
         except Exception:
             continue
@@ -795,12 +795,12 @@ def dialog_sweep(reg, notify, dry=False):
             rec["notified"] = True; dirty = True
         if age_min >= DIALOG_DECLINE_MIN and not rec["declined"] and not dry:
             sock = socket_for(name)
-            subprocess.run([TMUX, "-L", sock, "send-keys", "-t", name + ":", "Right"], check=False)
+            subprocess.run([TMUX, "-L", sock, "send-keys", "-t", "=" + name + ":", "Right"], check=False)
             time.sleep(0.4)
-            after = subprocess.run([TMUX, "-L", sock, "capture-pane", "-p", "-t", name + ":"],
+            after = subprocess.run([TMUX, "-L", sock, "capture-pane", "-p", "-t", "=" + name + ":"],
                                    capture_output=True, text=True).stdout
             if re.search(r"\u276f\s*Decline", after):
-                subprocess.run([TMUX, "-L", sock, "send-keys", "-t", name + ":", "Enter"], check=False)
+                subprocess.run([TMUX, "-L", sock, "send-keys", "-t", "=" + name + ":", "Enter"], check=False)
                 rec["declined"] = True; rec["declines"] = rec.get("declines", 0) + 1; dirty = True
                 note("dialog", session=name, why="declined after %d min" % int(age_min), text=body)
                 print("-- %s: MCP dialog declined after %d min (decline #%d)" % (name, int(age_min), rec["declines"]))
@@ -831,7 +831,7 @@ def pane_blocked(sess):
     Overlays replace the pane, so ask the pane rather than guessing at status names.
     """
     try:
-        pane = subprocess.run([TMUX, "-L", socket_for(sess), "capture-pane", "-p", "-t", sess],
+        pane = subprocess.run([TMUX, "-L", socket_for(sess), "capture-pane", "-p", "-t", "=" + sess + ":"],
                               capture_output=True, text=True, timeout=15).stdout
     except Exception:
         return False                        # cannot tell; status checks still apply

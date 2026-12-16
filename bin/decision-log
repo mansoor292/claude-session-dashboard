@@ -14,6 +14,6 @@ row = {"at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "by": by, "what
 with open(os.path.expanduser("~/.claude/decisions.jsonl"), "a") as f: f.write(json.dumps(row) + "\n")
 if by != "_dashboard":
     line = "Decision logged, no action: %s decided: %s (basis: %s)" % (by, row["what"], row["why"])
-    subprocess.run([TMUX, "-L", "default", "send-keys", "-t", "_dashboard", "-l", line[:600]]); time.sleep(1)
-    subprocess.run([TMUX, "-L", "default", "send-keys", "-t", "_dashboard", "Enter"])
+    subprocess.run([TMUX, "-L", "default", "send-keys", "-t", "=_dashboard:", "-l", line[:600]]); time.sleep(1)
+    subprocess.run([TMUX, "-L", "default", "send-keys", "-t", "=_dashboard:", "Enter"])
 print("logged")

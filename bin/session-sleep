@@ -242,7 +242,7 @@ def do_auto(a):
         # bridge woke a session at 18:38 for a mention, this policy slept it at 19:03 on
         # "idle since 10/12", and the mention was lost in between (2026-10-26).
         try:
-            created = int(subprocess.run(["tmux", "display-message", "-p", "-t", n + ":", "#{session_created}"],
+            created = int(subprocess.run(["tmux", "display-message", "-p", "-t", "=" + n + ":", "#{session_created}"],
                                          capture_output=True, text=True, timeout=10).stdout.strip() or 0)
             if created and now - created < 6 * 3600: continue
         except Exception:

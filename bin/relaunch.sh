@@ -26,21 +26,21 @@ answer_prompts() {
   local name="$1"
   for i in 1 2 3 4 5 6; do
     sleep 3
-    local pane; pane=$(tmux capture-pane -p -t "$name" -S -12 2>/dev/null)
+    local pane; pane=$(tmux capture-pane -p -t "=$name:" -S -12 2>/dev/null)
     echo "$pane" | grep -q 'remote-control is active' && return 0
     # New trust dialog: arrow list, "No, exit" preselected — Down+Enter picks Yes. Old: "1".
     if echo "$pane" | grep -q 'trust this folder'; then
-      if echo "$pane" | grep -q 'No, exit'; then tmux send-keys -t "$name" Down; sleep 0.3; tmux send-keys -t "$name" Enter; else tmux send-keys -t "$name" '1' Enter; fi; continue; fi
-    if echo "$pane" | grep -qE 'Resume full session|Enter to confirm'; then tmux send-keys -t "$name" Enter; continue; fi
+      if echo "$pane" | grep -q 'No, exit'; then tmux send-keys -t "=$name:" Down; sleep 0.3; tmux send-keys -t "=$name:" Enter; else tmux send-keys -t "=$name:" '1' Enter; fi; continue; fi
+    if echo "$pane" | grep -qE 'Resume full session|Enter to confirm'; then tmux send-keys -t "=$name:" Enter; continue; fi
   done
 }
 while IFS=$'\t' read -r name sid cwd cfg; do
   [ -z "$name" ] && continue
   cfg="${cfg:-$HOME/.claude}"                   # pre-4-column manifests are all primary
-  if tmux has-session -t "$name" 2>/dev/null; then
-    cmd=$(tmux display-message -p -t "$name" '#{pane_current_command}' 2>/dev/null)
+  if tmux has-session -t "=$name:" 2>/dev/null; then
+    cmd=$(tmux display-message -p -t "=$name:" '#{pane_current_command}' 2>/dev/null)
     case "$cmd" in claude|node|2.1.*) echo "skip running: $name" >>"$LOG"; continue;;
-      *) tmux kill-session -t "$name" 2>/dev/null; echo "cleared stale $cmd: $name" >>"$LOG";; esac
+      *) tmux kill-session -t "=$name:" 2>/dev/null; echo "cleared stale $cmd: $name" >>"$LOG";; esac
   fi
   # Claude mangles every '/', '.' AND '_' of the cwd into '-' for its transcript dir, so a
   # worktree at ~/Code/.worktrees/repo__wt lives in projects/-home-ubuntu-Code--worktrees-repo--wt.

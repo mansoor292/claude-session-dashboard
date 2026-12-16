@@ -115,14 +115,14 @@ const sleep = ms => new Promise(r=>setTimeout(r,ms));
 function sendWhenReady(name, text, tries){
   let n=0; const max=tries||24;
   const tick=()=>{ n++;
-    let pane=''; try{ pane=tmux(['capture-pane','-p','-t',name]); }catch{}
+    let pane=''; try{ pane=tmux(['capture-pane','-p','-t','='+name+':']); }catch{}
     if(/bypass permissions on/.test(pane) && !/trust this folder|Yes, I accept/.test(pane)){
-      tmux(['send-keys','-t',name,'-l',text]);
+      tmux(['send-keys','-t','='+name+':','-l',text]);
       // Enter can be swallowed while the TUI is still settling after a long --resume; a
       // first message left unsent then glues itself to the next thing typed into the pane.
       // Press Enter, and keep pressing (up to 5x) until the prompt line is empty again.
-      let tries=0; const submit=()=>{ tmux(['send-keys','-t',name,'Enter']); tries++;
-        setTimeout(()=>{ let p=''; try{ p=tmux(['capture-pane','-p','-t',name]); }catch{}
+      let tries=0; const submit=()=>{ tmux(['send-keys','-t','='+name+':','Enter']); tries++;
+        setTimeout(()=>{ let p=''; try{ p=tmux(['capture-pane','-p','-t','='+name+':']); }catch{}
           const lines=p.split('\n').filter(l=>l.startsWith('\u276f')); const last=lines.length?lines[lines.length-1].slice(1).trim():'';
           if(last && tries<5) submit(); }, 1500); };
       setTimeout(submit,600);
@@ -134,14 +134,14 @@ function sendWhenReady(name, text, tries){
 }
 function autoAnswer(name, mode){
   const rcState={sent:false};
-  const answer=()=>{ try{ const pane=tmux(['capture-pane','-p','-t',name]);
+  const answer=()=>{ try{ const pane=tmux(['capture-pane','-p','-t','='+name+':']);
     // Newer builds draw the trust dialog as an arrow-key list with "No, exit" selected by
     // default; "1"+Enter there confirms EXIT (it killed the whatsapp session on wake,
     // 2026-09-28). Older builds took a number. Answer whichever is on screen.
-    if(/trust this folder/.test(pane)) { if(/No, exit/.test(pane)) { tmux(['send-keys','-t',name,'Down']); setTimeout(()=>tmux(['send-keys','-t',name,'Enter']),300); } else tmux(['send-keys','-t',name,'1','Enter']); }
-    else if(/Bypass Permissions mode/.test(pane) && /Yes, I accept/.test(pane)) tmux(['send-keys','-t',name,'2','Enter']);   // one-time per new config dir
-    else if(/Teleport to Repo|Resume full session|Enter to confirm/.test(pane)) tmux(['send-keys','-t',name,'Enter']);
-    else if(mode==='teleport' && !rcState.sent && !/remote-control is active/.test(pane) && /(Session resumed|bypass permissions on)/i.test(pane)){ tmux(['send-keys','-t',name,'/remote-control','Enter']); rcState.sent=true; } }catch{} };
+    if(/trust this folder/.test(pane)) { if(/No, exit/.test(pane)) { tmux(['send-keys','-t','='+name+':','Down']); setTimeout(()=>tmux(['send-keys','-t','='+name+':','Enter']),300); } else tmux(['send-keys','-t','='+name+':','1','Enter']); }
+    else if(/Bypass Permissions mode/.test(pane) && /Yes, I accept/.test(pane)) tmux(['send-keys','-t','='+name+':','2','Enter']);   // one-time per new config dir
+    else if(/Teleport to Repo|Resume full session|Enter to confirm/.test(pane)) tmux(['send-keys','-t','='+name+':','Enter']);
+    else if(mode==='teleport' && !rcState.sent && !/remote-control is active/.test(pane) && /(Session resumed|bypass permissions on)/i.test(pane)){ tmux(['send-keys','-t','='+name+':','/remote-control','Enter']); rcState.sent=true; } }catch{} };
   // 'resume' loads a whole transcript first, so its prompts arrive late; keep answering.
   const sched = (mode==='teleport'||mode==='resume') ? [4000,7000,10000,13000,16000,19000,22000,25000,28000,32000,36000,40000,45000,50000,55000] : [4000,7000,10000];
   sched.forEach(t=>setTimeout(answer,t));
@@ -340,11 +340,11 @@ function sessions(){
   const out = tmux(['list-sessions','-F','#{session_name}\t#{session_windows}\t#{session_attached}\t#{session_created}\t#{session_activity}']).trim();
   const tsess = !out ? [] : out.split('\n').map(l=>{
     const [name,wins,att,created,activity]=l.split('\t');
-    const info=tmux(['display-message','-p','-t',name,'#{pane_current_command}\t#{pane_title}\t#{pane_current_path}']).trim();
+    const info=tmux(['display-message','-p','-t','='+name+':','#{pane_current_command}\t#{pane_title}\t#{pane_current_path}']).trim();
     const [cmd='',rawTitle='',cwd='']=info.split('\t');
     const bareTitle=(rawTitle||'').replace(/^[\s✳✶✻✽●◐◓◑◒○◍◉·]+/u,'').trim();   // strip Claude's status glyph
     const title=(bareTitle && bareTitle!==HOST && bareTitle!=='Claude Code' && bareTitle!=='teleported')?rawTitle:'';
-    const cap=tmux(['capture-pane','-p','-t',name,'-S','-14']).replace(/\s+$/,'');
+    const cap=tmux(['capture-pane','-p','-t','='+name+':','-S','-14']).replace(/\s+$/,'');
     const lines=cap.split('\n').map(s=>s.replace(/\s+$/,'')).filter(s=>s.length);
     return {name,wins:+wins,attached:att==='1',cmd,title,cwd,created:+created||0,activity:+activity||0,preview:lines.slice(-3).join('\n'),running:/^(claude|node|python|vim|nano|ssh|git)/.test(cmd)};
   }).filter(x=>!(x.name||'').startsWith('_'));   // '_'-prefixed = hidden/internal (e.g. the dashboard's own control session)
@@ -572,7 +572,7 @@ http.createServer((req,res)=>{
   function branchDefaults(parent){
     if(!parent||!hasSession(parent)) return {ok:false,err:'no such session'};
     const ps=claudeSession(parent);
-    const pcwd=(ps&&ps.cwd)||tmux(['display-message','-p','-t',parent,'#{pane_current_path}']).trim();
+    const pcwd=(ps&&ps.cwd)||tmux(['display-message','-p','-t','='+parent+':','#{pane_current_path}']).trim();
     if(!pcwd||!fs.existsSync(pcwd)) return {ok:false,err:'cannot resolve that session’s directory'};
     if(git(['-C',pcwd,'rev-parse','--git-dir']).code!==0) return {ok:false,err:'not a git repo — branching needs git'};
     if(!ps || !ps.sid) return {ok:false,err:'no Claude conversation here — branching forks a running Claude session'};
@@ -726,7 +726,7 @@ http.createServer((req,res)=>{
       res.writeHead(200,{'Content-Type':'application/json'}); res.end(JSON.stringify(r)); });
     return;
   }
-  if(req.method==='POST'&&u.pathname==='/api/kill'){ const n=clean(u.searchParams.get('name')); const rmwt=u.searchParams.get('worktree')==='1'; const cwd=u.searchParams.get('cwd')||''; if(n){ tmux(['kill-session','-t',n]); reapDevServers(); } let wt=null; if(rmwt) wt=removeWorktree(cwd); res.writeHead(200,{'Content-Type':'application/json'}); return res.end(JSON.stringify({ok:true,wt})); }
+  if(req.method==='POST'&&u.pathname==='/api/kill'){ const n=clean(u.searchParams.get('name')); const rmwt=u.searchParams.get('worktree')==='1'; const cwd=u.searchParams.get('cwd')||''; if(n){ tmux(['kill-session','-t','='+n]); reapDevServers(); } let wt=null; if(rmwt) wt=removeWorktree(cwd); res.writeHead(200,{'Content-Type':'application/json'}); return res.end(JSON.stringify({ok:true,wt})); }
   if(u.pathname==='/api/sessions'){ res.writeHead(200,{'Content-Type':'application/json'}); return res.end(JSON.stringify(sessions())); }
   if(u.pathname==='/api/stats'){ res.writeHead(200,{'Content-Type':'application/json'}); return res.end(JSON.stringify(stats())); }
 

@@ -53,7 +53,7 @@ def live_sessions():
             ver[(d.get("tmux") or "").split(":")[0]] = d.get("version") or "?"
     out = {}
     for n in sh([TMUX, "-L", "default", "list-sessions", "-F", "#{session_name}"]).split():
-        cwd = sh([TMUX, "-L", "default", "display-message", "-p", "-t", n + ":", "#{pane_current_path}"]).strip()
+        cwd = sh([TMUX, "-L", "default", "display-message", "-p", "-t", "=" + n + ":", "#{pane_current_path}"]).strip()
         out[n] = (cwd, ver.get(n, "?"))
     return out
 
@@ -164,9 +164,9 @@ def epochs():
 
 def tell(line):
     sock = "admin" if "_dashboard" in sh([TMUX, "-L", "admin", "list-sessions", "-F", "#{session_name}"]) else "default"
-    subprocess.run([TMUX, "-L", sock, "send-keys", "-t", "_dashboard", "-l", " ".join(line.split())])
+    subprocess.run([TMUX, "-L", sock, "send-keys", "-t", "=_dashboard:", "-l", " ".join(line.split())])
     time.sleep(0.6)
-    subprocess.run([TMUX, "-L", sock, "send-keys", "-t", "_dashboard", "Enter"])
+    subprocess.run([TMUX, "-L", sock, "send-keys", "-t", "=_dashboard:", "Enter"])
 
 
 def mark_no_reply(args):
