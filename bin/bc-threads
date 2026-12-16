@@ -418,7 +418,7 @@ def ensure_bridge(name, wait=30):
         pane = subprocess.run([TMUX, "-L", sock, "capture-pane", "-p", "-t", name + ":"],
                               capture_output=True, text=True, timeout=15).stdout
         if "remote-control is active" in pane or "Remote Control" in pane and "Esc to continue" in pane:
-            if "Esc to continue" in pane: subprocess.run([TMUX, "-L", sock, "send-keys", "-t", name + ":", "Escape"], check=False)
+            if "Esc to continue" in pane or RC_MENU.search(pane): subprocess.run([TMUX, "-L", sock, "send-keys", "-t", name + ":", "Escape"], check=False)
             for _ in range(wait):
                 time.sleep(1)
                 if sessions().get(name, {}).get("bridge"): return True
@@ -532,11 +532,30 @@ def held_by(name):
     "waiting" is Claude Code's own word for a session whose keyboard belongs to a dialog: an
     AskUserQuestion ("input needed"), a permission prompt, /login ("dialog open"). Keys typed
     there pick options. The pane test catches overlays the status does not report."""
+    if close_rc_menu(name): time.sleep(2)
     info = sessions().get(name) or {}
     if (info.get("status") or "") == "waiting":
         return "a question or dialog is open (%s)" % (info.get("waiting_for") or "waiting")
     if pane_blocked(name): return "a dialog is open"
     return None
+
+
+def close_rc_menu(name):
+    """Close the /remote-control menu if it is the panel on screen now; True if it was.
+
+    The launcher opens it in every new session and Claude Code reports it as "dialog open",
+    so the first mention to a freshly forked child was held behind it with nothing to ever
+    close it (2026-12-16). It only shows the link; Esc closes it and Remote Control stays on.
+    Only the last lines count: an Esc into a real question would cancel the owner's question."""
+    try:
+        pane = subprocess.run([TMUX, "-L", socket_for(name), "capture-pane", "-p", "-t", name],
+                              capture_output=True, text=True, timeout=15).stdout or ""
+    except Exception:
+        return False
+    tail = "\n".join([l for l in pane.splitlines() if l.strip()][-8:])
+    if not RC_MENU.search(tail): return False
+    subprocess.run([TMUX, "-L", socket_for(name), "send-keys", "-t", name, "Escape"], check=False)
+    return True
 
 
 def wait_free(name, secs):
@@ -666,6 +685,8 @@ def deliver(name, text, hold=True):
 
 BLOCKED_STATUS = ("busy", "waiting")   # a tool call is running, or a dialog has the keyboard
 OVERLAY = re.compile(r"esc to cancel|Esc to continue|Yes, I accept|trust this folder|requests your input", re.I)
+# The /remote-control menu: Claude Code 2.1.34x ends it "esc to close", older ones "Esc to continue".
+RC_MENU = re.compile(r"Disconnect this session[\s\S]*(esc to close|Esc to continue)", re.I)
 ELICIT = re.compile(r"MCP server .(.+?). requests your input", re.I)
 DIALOG_DECLINE_MIN = int(os.environ.get("BC_DIALOG_DECLINE_MIN", "30"))
 HOLD_NAG_HOURS = float(os.environ.get("BC_HOLD_NAG_HOURS", "2"))

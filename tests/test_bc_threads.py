@@ -482,6 +482,30 @@ class DeliverTests(unittest.TestCase):
         with self.assertRaises(self.m.Held): self.m.deliver("s", "x", hold=False)
         self.assertFalse(os.path.exists(self.m.HELD_FILE))
 
+    # -- 2026-12-16: every new session opens on the /remote-control menu (the launcher types it).
+    #    Claude Code reports that as "dialog open", so the first mention to a freshly forked
+    #    child was held and would have waited for ever. The menu only shows the link: Esc it.
+    RC_MENU = ("\u276f /remote-control\n  Remote Control\n  This session is available in the Claude mobile app\n"
+               "    Disconnect this session\n    Show QR code   Scan with your phone\n  \u276f Continue\n"
+               "  \u2191/\u2193 to navigate \u00b7 enter to select \u00b7 esc to close\n")
+
+    def test_the_remote_control_menu_is_closed_not_waited_on(self):
+        self.m.HELD_WAIT = 0; self.pane = self.RC_MENU; h = self
+        def status():
+            if "Escape" in h.keys: h.pane = "\u276f hello there\n"
+            return {"s": dict(alive=True, status="idle" if "Escape" in h.keys else "waiting", waiting_for="dialog open")}
+        self.m.sessions = status
+        self.assertEqual(self.m.deliver("s", "hello there"), "told")
+        self.assertEqual(self.keys[0], "Escape", "the menu is closed before anything is typed")
+        self.assertEqual(self.keys.count("Enter"), 1)
+
+    def test_a_question_below_an_old_menu_is_not_escaped(self):
+        self.m.HELD_WAIT = 0
+        self.pane = self.RC_MENU + "".join("line %d\n" % i for i in range(12)) + "  1. Yes\nEnter to select \u00b7 Esc to cancel\n"
+        self.m.sessions = lambda: {"s": dict(alive=True, status="waiting", waiting_for="input needed")}
+        self.assertEqual(self.m.deliver("s", "hello there"), "held")
+        self.assertNotIn("Escape", self.keys, "an Esc there would cancel the owner's question")
+
     def test_prompt_ready(self):
         self.pane = "Resume full session\n  Enter to confirm"; self.assertFalse(self.m.prompt_ready("s"))
         self.pane = "\u276f \n  bypass permissions on"; self.assertTrue(self.m.prompt_ready("s"))
