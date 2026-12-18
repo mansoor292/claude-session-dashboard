@@ -2004,7 +2004,9 @@ def cmd_reply(a):
         d = bc("comments", "create", rid, a.text, *(["--in", a.project] if a.project else [])) or {}
     project = str(a.project or (d.get("bucket") or {}).get("id") or "")
     rec = reg["places"].get(rid)
-    if a.no_track and rec is None:
+    if a.no_track:
+        # Say something, hear nothing back: never (re)register, whoever owns the place. A
+        # tracked place keeps its owner and still records our comment id below.
         pass
     elif sess and tmux_has(sess):
         par = fetch(project, rid) if project else {}

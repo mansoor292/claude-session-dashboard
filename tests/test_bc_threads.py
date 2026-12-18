@@ -195,6 +195,29 @@ class SweepTests(unittest.TestCase):
         self.assertFalse(any(c[:2] == ("comments", "create") for c in calls), "never a comment on a chat")
         self.assertIn(9001, self.m.load()["places"]["7001"]["ours"])
 
+    # -- reply --no-track on a thread another session owns: say it, never take the thread ---
+    # 2026-12-18: a session posted --no-track onto a thread another session owned; the wrapper
+    # posted, then fell through to register() and died "REFUSED: already owns thread ...", so the comment
+    # id was never recorded against the place. A replier that owned nothing would have TAKEN it.
+    def test_reply_no_track_on_owned_thread_keeps_owner_and_records_comment(self):
+        for replier in ("b", "c"):            # b owns another thread; c owns none
+            h = Harness(self.m, {"owner": "idle", "b": "idle", "c": "idle"},
+                        {"7100": {"session": "owner", "kind": "Message", "project": "26534091", "title": "Add products"},
+                         "7200": {"session": "b", "kind": "Message", "project": "1", "title": "B's own"}})
+            def fake_bc(*a, **k):
+                if a[:2] == ("comments", "create"): return {"id": 9101, "bucket": {"id": "26534091"}}
+                return {"id": 7100, "type": "Message", "title": "Add products", "app_url": ""}
+            self.m.bc = fake_bc
+            try:
+                self.m.cmd_reply(argparse.Namespace(text="- the list, as he wrote it", recording="7100",
+                                                    session=replier, project=None, no_track=True,
+                                                    long=None, proven=None))
+            except SystemExit as e:
+                self.fail("--no-track reply from %s refused after posting: %s" % (replier, e))
+            place = self.m.load()["places"]["7100"]
+            self.assertEqual(place["session"], "owner", "%s took the thread" % replier)
+            self.assertIn(9101, place.get("ours", []), "comment not recorded against the place")
+
     # -- pings: an explicit empty ping_from means everyone may reach the anchor -------------
     def test_ping_allow_empty_list_means_everyone(self):
         self.assertEqual(self.m.ping_allow({}), [x.lower() for x in self.m.PING_FROM])
